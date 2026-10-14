@@ -1,103 +1,72 @@
-"""Bounded injective hypergraph matching with incidence constraints and top-k maps."""
-import heapq
+"""ViTA-HG's native HSGM, copied into this package; no Python search fallback."""
 import time
 import numpy as np
+from . import _hsgm
+
+MATCHER_VERSION = "vita-hg-native-exact-v1"
 
 
-def match_hypergraph(plan, entities, episodes, emb, settings):
-    start = time.perf_counter()
-    result = {"feasible": False, "terminals": {}, "matches": [], "matched_episodes": [],
-              "source": "hsgm", "exact": False, "search_nodes": 0}
-    if not entities or not episodes or not plan["vertices"] or not plan["hyperedges"]:
+class NativeMatcher:
+    """Own the immutable native graph for one published memory revision."""
+    def __init__(self, entities, episodes):
+        self.entity_ids, self.episode_ids = list(entities), list(episodes)
+        self.index = None
+        if not entities or not episodes:
+            return
+        positions = {eid: i for i, eid in enumerate(self.entity_ids)}
+        nodes = np.ascontiguousarray([entities[e]["vector"] for e in self.entity_ids], dtype=np.float32)
+        edges = []
+        for eid in self.episode_ids:
+            episode = episodes[eid]
+            members = sorted({positions[b["entity_id"]] for b in episode["bindings"]})
+            vector = np.ascontiguousarray(episode["vector"], dtype=np.float32)
+            if vector.shape != (nodes.shape[1],):
+                raise ValueError("Episode embedding dimension differs from entity embeddings")
+            edges.append((members, vector))
+        self.index = _hsgm.HsgmIndex(len(nodes), nodes.shape[1], nodes.shape[1], nodes.ravel(), edges)
+
+    def match(self, plan, emb, settings):
+        start = time.perf_counter()
+        result = {"feasible": False, "terminals": {}, "matches": [], "matched_episodes": [],
+                  "source": "hsgm_cpp", "implementation": MATCHER_VERSION, "exact": False,
+                  "search_nodes": 0}
+        vertices, edges = plan["vertices"], plan["hyperedges"]
+        if self.index is None or not vertices or not edges:
+            return result
+        qpos = {v["id"]: i for i, v in enumerate(vertices)}
+        covered = {q for edge in edges for q in edge["vertices"]}
+        if set(qpos) != covered:
+            return {**result, "error": "Query vertices must all occur in a query hyperedge"}
+        nodes = np.ascontiguousarray(emb.text([v["text"] for v in vertices]), dtype=np.float32)
+        vectors = emb.text([e["text"] for e in edges])
+        qedges = [(sorted({qpos[q] for q in e["vertices"]}), np.ascontiguousarray(v, dtype=np.float32))
+                  for e, v in zip(edges, vectors)]
+        native = self.index.match(len(nodes), nodes.ravel(), qedges, k=settings.match_k,
+                                  eps=0.0, tau_node=-2.0, tau_edge=-2.0)
+        top = native["topk"]
+        if native["feasible"] and top:
+            scores = np.asarray([m["raw"] for m in top], dtype=np.float64)
+            weights = np.exp((scores - scores.max()) / 0.3)
+            weights /= weights.sum()
+            terminals, matched = {}, set()
+            for match, weight in zip(top, weights):
+                vm = {v["id"]: self.entity_ids[d] for v, d in zip(vertices, match["vmap"])}
+                em = {e["id"]: self.episode_ids[d] for e, d in zip(edges, match["emap"])}
+                for eid in vm.values():
+                    terminals[eid] = terminals.get(eid, 0.0) + float(weight)
+                matched.update(em.values())
+                result["matches"].append({"score": match["raw"], "weight": float(weight),
+                                          "vertex_map": vm, "episode_map": em})
+            total = sum(terminals.values())
+            result.update(feasible=True, terminals={e: w / total for e, w in terminals.items()},
+                          matched_episodes=sorted(matched))
+        result.update(exact=bool(native["exact"]), search_nodes=native["node_count"],
+                      preprocess_ms=native["preprocess_ms"], search_ms=native["search_ms"],
+                      total_edge_candidates=native["total_edge_cands"],
+                      seconds=round(time.perf_counter() - start, 6))
         return result
-    vertices, edges = plan["vertices"], plan["hyperedges"]
-    qids = [v["id"] for v in vertices]
-    qpos = {q: i for i, q in enumerate(qids)}
-    entity_ids = list(entities)
-    episode_ids = list(episodes)
-    v_scores = emb.text([v["text"] for v in vertices]) @ np.asarray([entities[e]["vector"] for e in entity_ids]).T
-    e_scores = emb.text([e["text"] for e in edges]) @ np.asarray([episodes[e]["vector"] for e in episode_ids]).T
-    memberships = [{b["entity_id"] for b in episodes[e]["bindings"]} for e in episode_ids]
-    candidates = [np.argsort(-v_scores[i], kind="stable")[:settings.match_candidates].tolist()
-                  for i in range(len(vertices))]
-    order = sorted(range(len(vertices)), key=lambda i: (len(candidates[i]), i))
-    maps, used, heap = {}, set(), []
-    truncated = any(len(c) < len(entity_ids) for c in candidates)
-    nodes = 0
-    serial = 0
 
-    def edge_options():
-        opts = []
-        for edge in edges:
-            assigned = {entity_ids[maps[qpos[q]]] for q in edge["vertices"] if qpos[q] in maps}
-            available = [i for i, members in enumerate(memberships) if assigned <= members]
-            if not available:
-                return None
-            opts.append(available)
-        return opts
 
-    def visit(depth, score):
-        nonlocal nodes, truncated, serial
-        nodes += 1
-        if nodes > settings.match_node_budget:
-            truncated = True
-            return
-        opts = edge_options()
-        if opts is None:
-            return
-        upper = score + sum(float(v_scores[i, candidates[i][0]]) for i in order[depth:]) + \
-                sum(max(float(e_scores[j, e]) for e in choices) for j, choices in enumerate(opts))
-        if len(heap) >= settings.match_k and upper < heap[0][0]:
-            return
-        if depth == len(order):
-            # Distinct query episodes map injectively to stored episodes.
-            def assign_edges(j, chosen, total):
-                nonlocal serial
-                if j == len(edges):
-                    serial += 1
-                    item = (score + total, serial, dict(maps), list(chosen))
-                    if len(heap) < settings.match_k:
-                        heapq.heappush(heap, item)
-                    elif item[0] > heap[0][0]:
-                        heapq.heapreplace(heap, item)
-                    return
-                for ep in sorted(opts[j], key=lambda e: (-e_scores[j, e], e))[:settings.match_candidates]:
-                    if ep not in chosen:
-                        assign_edges(j + 1, chosen + [ep], total + float(e_scores[j, ep]))
-            assign_edges(0, [], 0.0)
-            return
-        i = order[depth]
-        for e in candidates[i]:
-            if e in used:
-                continue
-            maps[i] = e
-            used.add(e)
-            visit(depth + 1, score + float(v_scores[i, e]))
-            used.remove(e)
-            del maps[i]
-            if nodes > settings.match_node_budget:
-                break
-
-    visit(0, 0.0)
-    top = sorted(heap, key=lambda x: (-x[0], x[1]))
-    if top:
-        scores = np.array([m[0] for m in top])
-        weights = np.exp((scores - scores.max()) / 0.3)
-        weights /= weights.sum()
-        terminals, matched = {}, set()
-        for match, weight in zip(top, weights):
-            score, _, vm, em = match
-            vertex_map = {qids[q]: entity_ids[e] for q, e in vm.items()}
-            episode_map = {edges[j]["id"]: episode_ids[e] for j, e in enumerate(em)}
-            for eid in vertex_map.values():
-                terminals[eid] = terminals.get(eid, 0.0) + float(weight)
-            matched.update(episode_map.values())
-            result["matches"].append({"score": score, "weight": float(weight),
-                                      "vertex_map": vertex_map, "episode_map": episode_map})
-        norm = sum(terminals.values())
-        result.update({"feasible": True, "terminals": {e: w / norm for e, w in terminals.items()},
-                       "matched_episodes": sorted(matched)})
-    result.update({"exact": not truncated and all(len(episodes) <= settings.match_candidates for _ in edges),
-                   "search_nodes": nodes, "seconds": round(time.perf_counter() - start, 4)})
-    return result
-
+def match_hypergraph(plan, entities, episodes, emb, settings, indexes=None):
+    """Convenience API; Retriever retains a NativeMatcher across queries."""
+    return NativeMatcher(entities, episodes).match(plan, emb, settings)

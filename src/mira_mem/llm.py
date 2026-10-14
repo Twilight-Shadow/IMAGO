@@ -2,16 +2,50 @@
 import base64
 import io
 import json
+import mimetypes
+from hashlib import sha256
 import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 import httpx
 from PIL import Image
 from .util import stable_id, parse_json
+from .image_io import model_image
 
 
 class ModelError(RuntimeError):
     pass
+
+
+def encode_original_image(path, uri_limit=20 * 1024 * 1024):
+    """Send a full-frame image with longest edge <=2048; never overwrite the source."""
+    data = Path(path).read_bytes()
+    original_hash = sha256(data).hexdigest()
+    mime = mimetypes.guess_type(path)[0] or "image/jpeg"
+    info = {"path": str(path), "original_sha256": original_hash,
+            "original_bytes": len(data), "reencoded": False}
+    def uri(raw, content_type):
+        return f"data:{content_type};base64," + base64.b64encode(raw).decode()
+    encoded = uri(data, mime)
+    with Image.open(io.BytesIO(data)) as opened:
+        original = model_image(opened)
+        resized = original.size != opened.size
+        info.update({"dimensions": list(opened.size), "transport_dimensions": list(original.size),
+                     "resized": resized})
+        if resized or len(encoded) > uri_limit:
+            for quality in (90, 85, 80, 75):
+                buffer = io.BytesIO()
+                original.save(buffer, format="JPEG", quality=quality, optimize=True,
+                              exif=opened.info.get("exif", b""))
+                data = buffer.getvalue()
+                encoded = uri(data, "image/jpeg")
+                if len(encoded) <= uri_limit:
+                    info.update({"reencoded": True, "jpeg_quality": quality})
+                    break
+            else:
+                raise ModelError("Full-frame image exceeds provider data-URI limit after re-encoding.")
+    info.update({"transport_sha256": sha256(data).hexdigest(), "transport_bytes": len(data)})
+    return encoded, info
 
 
 class Gateway:
@@ -27,29 +61,42 @@ class Gateway:
             path += "/chat/completions"
         self.url = urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
         self.store, self.thinking = store, enable_thinking
+        self._encoded_images = {}
         self.client = httpx.Client(timeout=httpx.Timeout(120, connect=15), follow_redirects=False)
 
-    def complete(self, kind, system, prompt, *, image_path=None, max_tokens=3000, json_output=True):
+    def complete(self, kind, system, prompt, *, image_path=None, json_output=True):
         content = prompt
-        image_signature = None
         if image_path:
-            from hashlib import sha256
-            image_signature = sha256(Path(image_path).read_bytes()).hexdigest()
-            with Image.open(image_path) as im:
-                im = im.convert("RGB")
-                im.thumbnail((1280, 1280))
-                buf = io.BytesIO()
-                im.save(buf, format="JPEG", quality=88)
-            content = [{"type": "text", "text": prompt},
-                       {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," +
-                                                         base64.b64encode(buf.getvalue()).decode()}}]
-        request_key = stable_id("call", self.model, kind, system, prompt, image_signature,
-                                max_tokens, self.thinking, 0.0, json_output)
+            content = [{"type": "text", "text": prompt}, {"type": "image", "path": str(image_path)}]
+        signatures = []
+        image_transport = []
+        if isinstance(content, list):
+            encoded = []
+            for part in content:
+                if part["type"] == "text":
+                    encoded.append({"type": "text", "text": part["text"]})
+                elif part["type"] == "image":
+                    path = Path(part["path"])
+                    key = (str(path), path.stat().st_size, path.stat().st_mtime_ns)
+                    if key not in self._encoded_images:
+                        self._encoded_images[key] = encode_original_image(path)
+                    url, info = self._encoded_images[key]
+                    signatures.append(info["transport_sha256"])
+                    image_transport.append(info)
+                    encoded.append({"type": "image_url", "image_url": {
+                        "url": url}})
+                else:
+                    raise ValueError("Unsupported multimodal part")
+            content = encoded
+        request_key = stable_id("call_unbounded_v2", self.model, kind, system, prompt, signatures,
+                                self.thinking, 0.0, json_output)
         cached = self.store.get("response", request_key)
         if cached:
+            if cached.get("finish_reason") == "length":
+                raise ModelError("Provider truncated the saved response; no local output cap was set.")
             return parse_json(cached["text"]) if json_output else cached["text"]
         payload = {"model": self.model, "messages": [{"role": "system", "content": system},
-                   {"role": "user", "content": content}], "max_tokens": max_tokens, "stream": False,
+                   {"role": "user", "content": content}], "stream": False,
                    "temperature": 0.0}
         if json_output:
             payload["response_format"] = {"type": "json_object"}
@@ -77,10 +124,11 @@ class Gateway:
                 self.store.log_call({"kind": kind, "request_key": request_key, "model": self.model,
                                      "status": 200, "seconds": round(time.perf_counter() - start, 3),
                                      "usage": data.get("usage", {}), "finish_reason": finish,
+                                     "image_transport": image_transport,
                                      "enable_thinking": self.thinking, "attempt": attempt + 1})
+                self.store.put("response", request_key, {"text": text, "kind": kind, "finish_reason": finish})
                 if not text or finish == "length":
-                    raise ModelError("Empty or truncated response; resume from saved inputs.")
-                self.store.put("response", request_key, {"text": text, "kind": kind})
+                    raise ModelError("Empty or provider-truncated response; no local output cap was set.")
                 return parse_json(text) if json_output else text
             except httpx.RequestError as exc:
                 self.store.log_call({"kind": kind, "request_key": request_key,

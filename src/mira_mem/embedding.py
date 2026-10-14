@@ -3,6 +3,7 @@ import hashlib
 from pathlib import Path
 import numpy as np
 from .util import stable_id
+from .image_io import model_image
 
 
 class LongCLIP:
@@ -90,11 +91,11 @@ class LongCLIP:
         result = []
         for path in paths:
             signature = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-            key = stable_id("emb", self.version, "image", signature)
+            key = stable_id("emb", self.version, "image-max2048-v2", signature)
             vec = self._cached(key)
             if vec is None:
                 with Image.open(path) as im:
-                    batch = self.preprocess(im.convert("RGB")).unsqueeze(0).to(self.device)
+                    batch = self.preprocess(model_image(im)).unsqueeze(0).to(self.device)
                 with self.torch.inference_mode():
                     vec = self.model.encode_image(batch).float()[0].cpu().numpy()
                 vec = self._save(key, vec)

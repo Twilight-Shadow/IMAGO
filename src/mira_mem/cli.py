@@ -11,10 +11,11 @@ from .util import write_json, stable_id
 
 def main():
     parser = argparse.ArgumentParser(description="MIRA-MEM incremental multimodal memory")
-    parser.add_argument("command", choices=["replay", "ask", "inspect"])
+    parser.add_argument("command", choices=["replay", "ask", "inspect", "evaluate", "benchmark", "reindex"])
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--scenario", default="Dog_Behavior_Research_Academic_Life")
-    parser.add_argument("--output", type=Path, default=Path("runs/dog_gpu4"))
+    parser.add_argument("--output", type=Path, default=Path("runs/dog_split_v1"))
+    parser.add_argument("--source-run", type=Path, help="Existing memory to reindex into a fresh output")
     parser.add_argument("--gpu", type=int, default=4, choices=[4])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--no-final-flush", action="store_true")
@@ -25,6 +26,8 @@ def main():
     args = parser.parse_args()
     root = args.root.resolve()
     output = args.output if args.output.is_absolute() else root / args.output
+    if args.command == "reindex" and (not args.source_run or (output / "memory.sqlite3").exists()):
+        raise SystemExit("reindex requires --source-run and a fresh --output directory")
     output.mkdir(parents=True, exist_ok=True)
     lock = (output / "writer.lock").open("a")
     try:
@@ -32,31 +35,54 @@ def main():
     except BlockingIOError:
         raise SystemExit("This memory already has an active writer.")
     store = Store(output, args.scenario)
+    if args.command == "reindex":
+        from .migration import clone_store
+        source = args.source_run if args.source_run.is_absolute() else root / args.source_run
+        source = clone_store(source, store)
     from .audit import audit_store
     if args.command == "inspect":
         print(json.dumps(audit_store(store), indent=2))
         return
+    from .speakers import check_named_history, profile_speakers
+    if args.command != "reindex":
+        check_named_history(store.all("turn"))
     previous_settings = store.meta("settings")
-    values = json.loads(args.settings.read_text()) if args.settings else previous_settings or {}
+    values = json.loads(args.settings.read_text()) if args.settings else (
+        {} if args.command == "reindex" else previous_settings or {})
     settings = Settings(**values)
-    if previous_settings and previous_settings != settings.to_dict() and store.all("turn"):
+    if args.command != "reindex" and previous_settings and previous_settings != settings.to_dict() and store.all("turn"):
         raise SystemExit("Settings changed for an existing memory; use a separate output directory.")
     store.set_meta("settings", settings.to_dict())
     gpu = select_gpu(args.gpu)
     from .llm import Gateway
     from .embedding import LongCLIP
+    from .text_embedding import TextEmbedding, SplitEmbedding
+    from .migration import check_text_space, reindex
     from .vision import SAM3, ImageManager
     from .retrieval import Retriever
     from .pipeline import MemorySystem
+    from .matching import MATCHER_VERSION
+    from .answers import ANSWER_PROTOCOL
+    from .prompts import READER, PLANNER
+    from .retrieval import RETRIEVAL_VERSION
     import torch
     torch.set_num_threads(4)
     if torch.cuda.device_count() != 1:
         raise SystemExit("GPU isolation failed.")
     store.set_meta("runtime", {**store.meta("runtime", {}), "gpu": gpu, "pid": os.getpid(),
-                              "embedding": "Long-CLIP-B (both text and image towers)",
+                              "embedding": settings.text_embedding_model + " text + Long-CLIP-B visual",
                               "torch_version": torch.__version__, "visible_device_count": torch.cuda.device_count()})
     gateway = Gateway(root / "llm.json", store, settings.enable_thinking)
-    emb = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
+    text_encoder = TextEmbedding(root / "llm.json", store, settings.text_embedding_model, settings.text_embedding_dim)
+    clip = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
+    if args.command == "reindex":
+        report = reindex(store, text_encoder, clip, settings, source)
+        write_json(output / "embedding-migration.json", report)
+        print(json.dumps(report), flush=True)
+        text_encoder.client.close()
+        return
+    check_text_space(store, text_encoder)
+    emb = SplitEmbedding(text_encoder, clip)
     sam = SAM3(root / "models/SAM3/sam3.pt", settings)
     images = ImageManager(store, gateway, emb, sam, settings)
     # Reconcile graph descriptors after any interruption following atomic publish.
@@ -65,20 +91,36 @@ def main():
     retriever = Retriever(store, gateway, emb, images, settings)
     memory = MemorySystem(store, gateway, emb, images, retriever, settings)
     try:
-        if args.command == "replay":
+        if args.command in ("replay", "benchmark"):
             turns = load_scenario(root / "data/MemGallery", args.scenario)
             memory.replay(turns, args.limit, finish=not args.no_final_flush,
                           progress=lambda event: print(json.dumps(event), flush=True))
-        else:
+        if args.command in ("evaluate", "benchmark"):
+            if args.command == "benchmark":
+                write_json(output / "construction-audit.json", audit_store(store))
+            from .evaluation import evaluate_scenario
+            result = evaluate_scenario(memory, root / "data/MemGallery",
+                                       progress=lambda event: print(json.dumps(event), flush=True))
+            print(json.dumps({"evaluation": result["overall"]}), flush=True)
+        elif args.command == "ask":
             if not args.question:
                 raise SystemExit("--question is required for ask")
             previous = store.all("turn")
+            if previous:
+                speakers = previous[-1]["speakers"]
+            else:
+                source = root / "data/MemGallery/data/dialog" / (args.scenario + ".json")
+                speakers = profile_speakers(json.loads(source.read_text()) if source.is_file() else {})
             day = args.date or (previous[-1]["date"] if previous else "2026-10-14")
-            identifier = stable_id("query", args.question, store.revision, day, len(previous))
+            identifier = stable_id("query_v2", args.question, store.revision, day, len(previous),
+                                   MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, speakers,
+                                   settings.to_dict(), READER, PLANNER)
             current = {"id": identifier, "key": f"{args.scenario}::{identifier}", "scenario": args.scenario,
                        "session_id": "application", "date": day, "date_precision": "day",
                        "user": args.question, "user_images": [], "source_file": None,
                        "ordinal": max((t["ordinal"] for t in previous), default=-1) + 1}
+            if speakers:
+                current["speakers"] = dict(speakers)
             answer, trace = memory.answer(current, persist=args.persist)
             result = {"question": args.question, "answer": answer, "trace": trace}
             write_json(output / "queries" / (identifier + ".json"), result)

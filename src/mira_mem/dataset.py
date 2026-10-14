@@ -1,6 +1,7 @@
 """Benchmark questions and supplied captions never enter runtime turns."""
 import json
 from pathlib import Path
+from .speakers import profile_speakers
 
 
 def load_scenario(dataset_root: Path, scenario: str) -> list[dict]:
@@ -9,6 +10,7 @@ def load_scenario(dataset_root: Path, scenario: str) -> list[dict]:
     if not path.is_relative_to(root / "data" / "dialog"):
         raise ValueError("Invalid scenario path")
     document = json.loads(path.read_text(encoding="utf-8"))
+    speakers = profile_speakers(document)
     turns, seen, image_paths = [], set(), {}
     for session in document["multi_session_dialogues"]:
         for row in session["dialogues"]:
@@ -35,14 +37,14 @@ def load_scenario(dataset_root: Path, scenario: str) -> list[dict]:
                           "session_id": session["session_id"], "date": session["date"],
                           "date_precision": "day", "user": row["user"], "assistant": row["assistant"],
                           "user_images": images, "assistant_images": [],
-                          "source_file": str(path), "ordinal": len(turns)})
+                          "source_file": str(path), "ordinal": len(turns), "speakers": dict(speakers)})
     return turns
 
 
 def user_view(turn: dict) -> dict:
     """Construct a fresh object: hidden attachment metadata is absent."""
     return {k: turn[k] for k in ("id", "key", "scenario", "session_id", "date", "date_precision",
-                                 "user", "user_images", "source_file", "ordinal")}
+                                 "user", "user_images", "source_file", "ordinal", "speakers") if k in turn}
 
 
 def evidence_message(turn: dict, message_id: str) -> tuple[str, str]:

@@ -1,8 +1,11 @@
 """Schema and provenance checks. Invalid claims are recorded, never repaired by a model."""
 import copy
+from .semantics import semantic_key, supported_assertion
 from datetime import date
 from .dataset import evidence_message
 from .util import quote_spans, normalize
+from .temporal import date_bounds
+from .speakers import speaker_name
 
 
 def validate_extraction(raw, turns, allowed, quote_sources=None):
@@ -88,12 +91,15 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
         if not spans:
             raise ValueError("Quote is not an exact substring of the source message")
         return {"source_turn_id": tid, "source_message_id": row["source_message_id"],
-                "source_quote": quote, "speaker": role, "spans": spans,
+                "source_quote": quote, "speaker": role, "speaker_name": speaker_name(turn_map[tid], role), "spans": spans,
                 "observed_date": turn_map[tid]["date"], "date_precision": turn_map[tid]["date_precision"]}
 
     for row in raw["facts"]:
         try:
-            if row.get("assertion_type", "asserted") != "asserted":
+            # Historical annotations remain readable; new extraction does not
+            # require a taxonomy and relation names are merged exactly.
+            semantic_key(row)
+            if not supported_assertion(row):
                 issues.append({"kind": "nonasserted_fact", "record": row})
                 continue
             if row.get("subject_id") not in entities or row.get("object_id") not in entities:
@@ -110,10 +116,10 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
                     raise ValueError("Invalid valid_time")
                 for field in ("date", "start", "end"):
                     if time.get(field):
-                        date.fromisoformat(time[field])
+                        date_bounds(time[field])
                 if not any(time.get(f) for f in ("date", "start", "end")):
                     time = None
-                elif time.get("start") and time.get("end") and time["end"] < time["start"]:
+                elif time.get("start") and time.get("end") and date_bounds(time["end"])[1] < date_bounds(time["start"])[0]:
                     raise ValueError("Reversed validity interval")
             result["facts"].append({**row, **evidence, "valid_time": time, "evidence": evidence})
             # Endpoints are necessarily present in the cited current turn.

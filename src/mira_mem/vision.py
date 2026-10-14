@@ -1,6 +1,7 @@
 """SAM grounding, MGIDT containment, immutable crop IDs and initial image views."""
 import copy
 import hashlib
+import re
 import time
 from collections import Counter
 from pathlib import Path
@@ -8,6 +9,33 @@ import numpy as np
 from PIL import Image
 from .prompts import IMAGE_DESCRIBER
 from .util import normalize, stable_id
+from .image_io import model_image, restore_mask
+
+
+
+def simple_concept(value):
+    """Cheap noun-category normalization, without another model call."""
+    text = normalize(value)
+    text = re.split(r"\b(?:with|on|in|near|against|beside|under|wearing|that|which|of)\b", text)[0].strip()
+    text = re.sub(r"^(?:a|an|the|close up|portrait|photo|image|picture)\s+", "", text)
+    aliases = {"spaniel": "dog", "retriever": "dog", "puppy": "dog", "poodle": "dog", "terrier": "dog",
+               "kitten": "cat", "baubles": "ornament", "ears": "ear", "eyes": "eye"}
+    nouns = ("tennis racket", "traffic light", "fire hydrant", "coffee cup", "water bottle",
+             "dog", "cat", "person", "bird", "horse", "cup", "mug", "bottle", "laptop", "phone", "book",
+             "notebook", "table", "desk", "chair", "sofa", "bed", "blanket", "pillow", "curtain",
+             "tree", "plant", "flower", "grass", "bowl", "plate", "toy", "ball", "collar", "leash",
+             "ear", "eye", "nose", "tongue", "paw", "tail", "clipboard", "paper", "pen", "door", "window")
+    matches = []
+    for word in (*nouns, *aliases):
+        for m in re.finditer(r"(?<!\w)" + re.escape(word) + r"(?:s)?(?!\w)", text):
+            matches.append((m.end(), len(word), aliases.get(word, word)))
+    if matches:
+        return max(matches)[2]
+    text = re.sub(r"\b(?:red|blue|green|golden|brown|white|black|tan|long|short|wavy|curly|soft|small|large)\b", "", text)
+    words = re.findall(r"[a-z]+(?:-[a-z]+)?", text)
+    if not words or len(words) > 3 or words[-1] in {"pattern", "color", "colour", "texture", "scene", "view", "shot"}:
+        return ""
+    return " ".join(words)
 
 
 class SAM3:
@@ -22,7 +50,7 @@ class SAM3:
                                            load_from_HF=False, eval_mode=True).eval().to(device)
         self.processor = Sam3Processor(self.model, device=device, confidence_threshold=settings.sam_score)
         self.cached_key, self.state = None, None
-        self.version = "sam3-9999e2341ceef5e1-score-" + str(settings.sam_score)
+        self.version = "sam3-9999e2341ceef5e1-max2048-score-" + str(settings.sam_score)
         self.stats = {"backbone_calls": 0, "prompt_calls": 0, "backbone_hits": 0, "seconds": 0.0}
 
     def ground(self, image_path: str, concept: str) -> list[dict]:
@@ -30,7 +58,8 @@ class SAM3:
         path = Path(image_path)
         key = (str(path.resolve()), path.stat().st_mtime_ns, path.stat().st_size)
         with Image.open(path) as opened:
-            image = opened.convert("RGB")
+            original_size = opened.size
+            image = model_image(opened)
         with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16,
                                                     enabled=self.device.startswith("cuda")):
             if self.cached_key != key:
@@ -51,14 +80,10 @@ class SAM3:
                     masks = masks[:, 0]
                 scores = scores.detach().float().cpu().numpy().reshape(-1) if scores is not None else np.ones(len(masks))
                 for i in np.argsort(-scores, kind="stable"):
-                    if len(result) >= self.settings.max_masks_per_concept:
-                        break
                     if not np.isfinite(scores[i]) or scores[i] < self.settings.sam_score:
                         continue
                     mask = masks[i] > 0.5
-                    if mask.shape != (image.height, image.width):
-                        mask = np.asarray(Image.fromarray(mask.astype(np.uint8)).resize(
-                            image.size, Image.Resampling.NEAREST)) > 0
+                    mask = restore_mask(mask, original_size)
                     ys, xs = np.where(mask)
                     if not len(xs):
                         continue
@@ -144,9 +169,10 @@ class ImageManager:
         return sorted(set(ids))
 
     def ground(self, descriptor, concept):
-        concept = normalize(concept)
-        cache_key = stable_id("ground", descriptor["content_sha256"], self.sam.version, concept,
-                              self.settings.max_masks_per_concept)
+        concept = simple_concept(concept)
+        if not concept:
+            return []
+        cache_key = stable_id("ground_short_v2", descriptor["content_sha256"], self.sam.version, concept)
         # A cached concept maps to canonical IDs, including the empty failure result.
         if cache_key in descriptor["grounded_concepts"]:
             self.stats["grounding_cache_hits"] += 1
@@ -164,16 +190,17 @@ class ImageManager:
                 raise ValueError("An image ID must not change pixels or namespace")
             return old
         description = self.gateway.complete("image_description", IMAGE_DESCRIBER,
-                                             "Describe this new image.", image_path=attachment["path"],
-                                             max_tokens=650)
+                                             "Describe this new image.", image_path=attachment["path"])
         if not isinstance(description.get("caption"), str) or not isinstance(description.get("concepts"), list):
             raise ValueError("Invalid image description response")
         descriptor = {**attachment, "caption": description["caption"], "crops": [],
                       "root_id": stable_id("root", attachment["key"], signature),
                       "content_sha256": signature, "version": 0, "grounded_concepts": {},
                       "vector": self.emb.image([attachment["path"]])[0].tolist()}
-        concepts = list(dict.fromkeys(normalize(x) for x in description["concepts"] if isinstance(x, str) and x.strip()))
-        for concept in concepts[:self.settings.max_concepts]:
+        concepts = list(dict.fromkeys(simple_concept(x) for x in description["concepts"] if isinstance(x, str) and x.strip()))
+        for concept in concepts:
+            if not concept:
+                continue
             self.ground(descriptor, concept)
         self.store.put("image_cache", attachment["id"], descriptor)
         self.stats["new_images"] += 1
@@ -181,7 +208,15 @@ class ImageManager:
 
     def visible(self, ids):
         return [image_view(d) for iid in dict.fromkeys(ids)
-                if (d := self.store.get("image_cache", iid)) is not None]
+                if (d := self.store.get("image_cache", iid) or self.store.get("query_image", iid)) is not None]
+
+    def ensure_query(self, attachment):
+        """Evaluation query images are encoded, never captioned/segmented/ingested."""
+        if self.store.get("query_image", attachment["id"]):
+            return
+        descriptor = {**attachment, "caption": "", "crops": [], "version": 0,
+                      "vector": self.emb.image([attachment["path"]])[0].tolist()}
+        self.store.put("query_image", attachment["id"], descriptor)
 
     def align(self, graph, mention, canonical_entity_id, cache_id):
         decisions = []
@@ -192,12 +227,14 @@ class ImageManager:
             previous = {c["id"] for c in descriptor["crops"]}
             ids = self.ground(descriptor, mention["concept"])
             graph["image"][iid] = descriptor
-            status = "grounding_failed" if not ids else "ambiguous" if len(ids) > 1 else "accepted"
+            status = ("grounding_failed" if not ids else "identity_uncertain" if mention.get("identity_status") == "uncertain"
+                      else "ambiguous" if len(ids) > 1 else "accepted")
             decision_id = stable_id("align", cache_id, canonical_entity_id, mention["source_message_id"],
                                     mention["source_quote"], iid, mention["concept"])
             decision = {"id": decision_id, "entity_id": canonical_entity_id, "image_id": iid,
                         "candidate_crop_ids": ids, "status": status,
-                        "mention": mention, "cache_id": cache_id, "revision": self.store.revision + 1,
+                        "mention": mention, "grounding_concept": simple_concept(mention["concept"]),
+                        "cache_id": cache_id, "revision": self.store.revision + 1,
                         "historical_image": descriptor["turn_id"] != mention["source_turn_id"],
                         "reused_crop_ids": [cid for cid in ids if cid in previous]}
             graph["decision"][decision_id] = decision

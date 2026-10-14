@@ -1,12 +1,16 @@
 """Incremental replay and online QA share the same visibility and commit protocol."""
 import copy
 import time
-from .context import render_extraction, qa_context
+from .context import render_extraction, qa_context, qa_parts
 from .dataset import user_view
 from .extraction import validate_extraction
 from .graph import merge_extraction, repair_coverage
 from .prompts import EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
+from .answers import parse_answer, ANSWER_PROTOCOL
+from .retrieval import RETRIEVAL_VERSION
+from .prompts import PLANNER
+from .speakers import check_speakers
 
 
 class MemorySystem:
@@ -22,13 +26,10 @@ class MemorySystem:
         traces = {t["id"]: self.store.get("trace", t["id"]) for t in turns}
         prompt, manifest = render_extraction(turns, traces, self.store, self.settings)
         manifest.update({"id": cache_id, "prompt": prompt, "system_prompt": EXTRACTOR, "flush_reason": reason})
-        if estimate_tokens(EXTRACTOR + prompt) > self.settings.prompt_tokens:
-            raise ValueError("Extraction prompt exceeds budget; pending data retained.")
         self.store.put("prompt", cache_id, manifest)
         started = time.perf_counter()
         try:
-            raw = self.gateway.complete("extraction", EXTRACTOR, prompt,
-                                         max_tokens=self.settings.extraction_output_tokens)
+            raw = self.gateway.complete("extraction", EXTRACTOR, prompt)
             extraction = validate_extraction(raw, turns, manifest["allowed_images"], manifest["quote_sources"])
             self.store.put("extraction", cache_id, {"id": cache_id, "raw": raw, "validated": extraction})
             graph = self.store.graph()
@@ -60,8 +61,13 @@ class MemorySystem:
 
     def prepare(self, current):
         for attachment in current["user_images"]:
-            self.images.ensure(attachment)
-        existing = self.store.get("prepared", current["id"])
+            if current.get("evaluation_query"):
+                self.images.ensure_query(attachment)
+            else:
+                self.images.ensure(attachment)
+        prepared_key = stable_id("prepared", current["id"], RETRIEVAL_VERSION, PLANNER, READER,
+                                getattr(self.emb, "version", "unknown"), self.settings.to_dict(), current.get("speakers"))
+        existing = self.store.get("prepared", prepared_key)
         if existing:
             if existing["query"] != current["user"]:
                 raise ValueError("A prepared turn ID cannot change its user message")
@@ -69,7 +75,8 @@ class MemorySystem:
         pending = self.store.pending()
         trace = self.retriever.retrieve(current, pending)
         trace["qa_context"] = qa_context(current, trace, pending, trace["current_image_views"])
-        self.store.put("prepared", current["id"], trace, immutable=True)
+        trace["qa_parts"] = qa_parts(current, trace, pending, trace["current_image_views"])
+        self.store.put("prepared", prepared_key, trace, immutable=True)
         return trace
 
     def append_completed(self, turn, trace):
@@ -98,6 +105,10 @@ class MemorySystem:
 
     def replay(self, turns, limit=None, finish=True, progress=None):
         chosen = turns[:limit] if limit is not None else turns
+        for turn in chosen:
+            previous = self.store.get("turn", turn["id"])
+            if previous:
+                check_speakers(previous, turn)
         completed = {t["id"] for t in self.store.all("turn")}
         if completed and not completed <= {t["id"] for t in chosen}:
             raise ValueError("Requested replay prefix excludes already processed turns")
@@ -120,9 +131,14 @@ class MemorySystem:
 
     def answer(self, current, persist=False):
         trace = self.prepare(current)
-        answer = self.gateway.complete("reader", READER, trace["qa_context"], max_tokens=1200, json_output=False)
+        raw = self.gateway.complete("reader", READER, trace["qa_parts"], json_output=False)
+        # Save even malformed output before parsing; never retry with another LLM call.
+        record = {"id": current["id"], "raw_output": raw, "protocol": ANSWER_PROTOCOL}
+        self.store.put("reader_output", current["id"], record)
+        answer = parse_answer(raw)
+        trace = {**trace, "reader_output": raw, "parsed_answer": answer, "answer_protocol": ANSWER_PROTOCOL}
         if persist:
-            turn = {**current, "assistant": answer, "assistant_images": []}
+            turn = {**current, "assistant": raw, "assistant_images": []}
             self.append_completed(turn, trace)
         return answer, trace
 

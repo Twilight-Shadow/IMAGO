@@ -11,34 +11,29 @@ class Settings:
     topic_window: int = 2
     entity_threshold: float = 0.95
     relation_threshold: float = 0.97
-    snippet_tokens: int = 160
-    snippets_per_turn: int = 3
-    background_tokens: int = 1200
-    history_images_per_turn: int = 4
-    history_images_per_prompt: int = 8
-    prompt_tokens: int = 8000
-    extraction_output_tokens: int = 3000
     sam_score: float = 0.50
     dedup_iou: float = 0.90
     containment: float = 0.90
     parent_area_ratio: float = 1.10
-    max_concepts: int = 12
-    max_masks_per_concept: int = 8
-    fact_k: int = 10
+    fact_k: int = 5
+    visual_k: int = 5
     match_k: int = 10
-    match_candidates: int = 12
-    match_node_budget: int = 20000
+    # Legacy settings accepted for existing stores; native exact HSGM ignores both.
+    match_candidates: int | None = None
+    match_node_budget: int | None = None
     ppr_alpha: float = 0.15
     ppr_tau: float = 0.10
     ppr_beta: float = 0.10
     echo_enabled: bool = False
     enable_thinking: bool = False
+    text_embedding_model: str = "qwen3.7-text-embedding"
+    text_embedding_dim: int = 1024
 
     def __post_init__(self):
         if self.echo_enabled:
             raise ValueError("ECHO is not trained: execution is disabled in this release.")
-        if self.cache_tokens <= 0 or self.prompt_tokens <= 0:
-            raise ValueError("Token budgets must be positive.")
+        if self.cache_tokens <= 0:
+            raise ValueError("Cache flush threshold must be positive.")
 
     def to_dict(self):
         return asdict(self)

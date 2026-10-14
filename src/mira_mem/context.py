@@ -1,57 +1,23 @@
-"""Bounded verbatim evidence, per-prompt reference registry and image allowlists."""
+"""Full provenance interactions and interleaved original images for QA."""
 import json
 import re
 from .util import estimate_tokens, stable_id
+from .speakers import speaker_name, dialogue_message
 
 
-def clip_message(text, quote="", budget=80):
-    if estimate_tokens(text) <= budget:
-        return text, [0, len(text)]
-    if quote and quote in text:
-        start, end = text.index(quote), text.index(quote) + len(quote)
-        if estimate_tokens(quote) >= budget:
-            return quote, [start, end]
-    else:
-        start, end = 0, 0
-    remaining = max(0, budget * 4 - (end - start))
-    lo, hi = max(0, start - remaining // 3), min(len(text), end + remaining * 2 // 3)
-    if not quote:
-        hi = min(len(text), budget * 4)
-    # Prefer sentence boundaries, otherwise preserve a contiguous word-boundary span.
-    left = text.rfind(". ", 0, lo)
-    if left >= 0 and start - left < budget * 4:
-        lo = left + 2
-    elif lo > 0:
-        space = text.find(" ", lo, start + 1)
-        if space >= 0:
-            lo = space + 1
-    stop = text.find(". ", end, hi)
-    if stop >= 0:
-        hi = stop + 1
-    elif hi < len(text):
-        space = text.rfind(" ", end, hi)
-        if space >= end:
-            hi = space
-    return text[lo:hi], [lo, hi]
-
-
-def make_snippet(turn, settings, evidence=None, images=None):
-    evidence = evidence or {}
-    messages = []
-    for role in ("user", "assistant"):
-        quote = evidence.get("source_quote", "") if evidence.get("speaker") == role else ""
-        text, span = clip_message(turn[role], quote, settings.snippet_tokens // 2)
-        messages.append({"id": f"{turn['id']}:{role}", "role": role, "text": text, "span": span})
-    sid = stable_id("snippet", turn["key"], messages)
-    return {"id": sid, "turn_id": turn["id"], "date": turn["date"], "messages": messages,
-            "images": images or turn.get("image_views", [])}
+def make_snippet(turn, settings=None, evidence=None, images=None):
+    messages = [{**dialogue_message(turn, role),
+                 "span": [0, len(turn[role])]} for role in ("user", "assistant")]
+    return {"id": stable_id("snippet", turn["key"], messages), "turn_id": turn["id"],
+            "session_id": turn.get("session_id"), "date_precision": turn.get("date_precision", "day"),
+            "date": turn["date"], "ordinal": turn["ordinal"], "messages": messages,
+            "attachments": turn["user_images"] + turn["assistant_images"],
+            "images": turn.get("image_views", []) if images is None else images}
 
 
 def snippet_text(snippet):
-    lines = [f"ORIGINAL TURN {snippet['turn_id']} DATE {snippet['date']}"]
-    for message in snippet["messages"]:
-        lines.append(f"{message['role'].upper()} ({message['id']}): {message['text']}")
-    return "\n".join(lines)
+    return "\n".join([f"ORIGINAL TURN {snippet['turn_id']} DATE {snippet['date']}"] +
+                     [message_text(m, []) for m in snippet["messages"]])
 
 
 def image_text(view):
@@ -60,20 +26,80 @@ def image_text(view):
             f"caption: {view['caption']}\ngrounded_objects: {objects}")
 
 
+def interaction_header(turn, current=False):
+    tid = turn.get("turn_id", turn.get("id"))
+    return (f"{'CURRENT ' if current else ''}INTERACTION {tid} DATE {turn['date']} "
+            f"SESSION {turn.get('session_id') or 'unknown'} ORDER {turn['ordinal']} "
+            f"DATE_PRECISION {turn.get('date_precision', 'day')}")
+
+
+def message_text(message, attachments):
+    markers = " ".join(f"[IMAGE {a['id']}]" for a in attachments)
+    label = message.get("speaker") or f"{message['role'].upper()} ({message['id']})"
+    return (f"{label}: {message['text']}" +
+            (f"\n{markers}" if markers else ""))
+
+
+def planner_parts(current, pending, current_views):
+    """Same interaction/message format as QA evidence. Cache images are text-only."""
+    parts = [{"type": "text", "text": "RECENT COMPLETED INTERACTIONS (short-term context):"}]
+    for turn in sorted(pending, key=lambda t: t["ordinal"]):
+        if turn["ordinal"] >= current["ordinal"]:
+            raise ValueError("Planner history contains a current/future interaction")
+        parts.append({"type": "text", "text": interaction_header(turn)})
+        for role in ("user", "assistant"):
+            attachments = turn.get(role + "_images", [])
+            parts.append({"type": "text", "text": message_text(
+                dialogue_message(turn, role), attachments)})
+            for view in turn.get("image_views", []):
+                if view["role"] == role:
+                    parts.append({"type": "text", "text": image_text(view)})
+    parts.append({"type": "text", "text": interaction_header(current, current=True)})
+    parts.append({"type": "text", "text": message_text(
+        dialogue_message(current, "user"), current["user_images"])})
+    views = {v["id"]: v for v in current_views}
+    for attachment in current["user_images"]:
+        if attachment["id"] in views:
+            parts.append({"type": "text", "text": image_text(views[attachment["id"]])})
+        parts.append({"type": "text", "text": "CURRENT QUERY IMAGE " + attachment["id"]})
+        parts.append({"type": "image", "image_id": attachment["id"], "path": attachment["path"]})
+    return parts
+
+
+def provenance_context(store, provenance, current, graph):
+    """Add one complete predecessor/successor per original evidence turn, once."""
+    turns = sorted((t for t in store.all("turn") if t["ordinal"] < current["ordinal"]),
+                   key=lambda t: (t["ordinal"], t["id"]))
+    positions = {t["id"]: i for i, t in enumerate(turns)}
+    expanded = {tid: list(reasons) for tid, reasons in provenance.items() if tid in positions}
+    for tid in list(expanded):
+        pos = positions[tid]
+        for adjacent in (pos - 1, pos + 1):
+            if 0 <= adjacent < len(turns):
+                neighbor = turns[adjacent]["id"]
+                reason = {"kind": "neighbor", "anchor_turn": tid,
+                          "direction": "before" if adjacent < pos else "after"}
+                expanded.setdefault(neighbor, [])
+                if reason not in expanded[neighbor]:
+                    expanded[neighbor].append(reason)
+    views = {}
+    from .vision import image_view
+    for descriptor in graph["image"].values():
+        views.setdefault(descriptor["turn_id"], []).append(image_view(descriptor))
+    background = [make_snippet(t, images=views.get(t["id"], t.get("image_views", [])))
+                  for t in turns if t["id"] in expanded]
+    return background, expanded
+
+
 def render_extraction(turns, traces, store, settings):
     histories, image_registry, allowed = {}, {}, {}
     manifest = {"history_definitions": {}, "image_definitions": {}, "dropped_background": [],
                 "history_tokens": 0, "target_turns": [t["id"] for t in turns], "quote_sources": {}}
     target_ids, preceding = {t["id"] for t in turns}, set()
-    history_images = set()
     blocks = [f"SCENARIO {store.scenario}\nCURRENT INTERACTIONS (chronological):"]
 
-    def render_image(view, tid, current=False):
+    def render_image(view, tid):
         iid = view["id"]
-        if not current and iid not in image_registry and iid not in history_images:
-            if len(history_images) >= settings.history_images_per_prompt:
-                return None
-            history_images.add(iid)
         if iid in image_registry:
             return f"IMAGE_REF {iid} (expanded at {image_registry[iid]})"
         image_registry[iid] = tid
@@ -84,103 +110,109 @@ def render_extraction(turns, traces, store, settings):
         tid = turn["id"]
         block = [f"\nINTERACTION {tid} DATE {turn['date']}"]
         for role in ("user", "assistant"):
-            block.append(f"{role.upper()} (message_id={tid}:{role}; turn_id={tid}):")
+            block.append(f"{speaker_name(turn, role)}: (message_id={tid}:{role}; turn_id={tid})")
             for part in re.finditer(r"\S.*?(?:[.!?](?=\s|$)|$)", turn[role], re.S):
                 qid = f"Q{len(manifest['quote_sources']) + 1:03d}"
-                quote = part.group()
                 manifest["quote_sources"][qid] = {"source_turn_id": tid,
-                    "source_message_id": f"{tid}:{role}", "source_quote": quote}
-                block.append(f"[{qid}] {quote}")
+                    "source_message_id": f"{tid}:{role}", "source_quote": part.group()}
+                block.append(f"[{qid}] {part.group()}")
         allowed[tid] = set()
         for view in turn.get("image_views", []):
-            block.append(render_image(view, tid, current=True))
+            block.append(render_image(view, tid))
             allowed[tid].add(view["id"])
-        trace = traces.get(tid, {})
+        trace = traces.get(tid) or {}
         backgrounds = list(trace.get("background", []))
-        # Previous pending rounds can become history after an overflow flush.
         known = {s["turn_id"] for s in backgrounds}
         for pid in trace.get("pending_turn_ids", []):
             if pid in preceding:
                 block.append(f"PENDING_REF INTERACTION {pid}")
-                continue
-            if pid not in target_ids and pid not in known:
+            elif pid not in target_ids and pid not in known:
                 prior = store.get("turn", pid)
                 if prior:
-                    backgrounds.append(make_snippet(prior, settings))
+                    backgrounds.append(make_snippet(prior))
                     known.add(pid)
-        selected_image_ids = set()
-        block.append("<BACKGROUND_READ_ONLY>\nBACKGROUND (reference resolution only; never extraction targets):")
+        block.append("<BACKGROUND_READ_ONLY>")
         for snippet in backgrounds:
-            if snippet["turn_id"] in preceding:
+            if snippet["turn_id"] in target_ids:
                 block.append(f"BACKGROUND_REF INTERACTION {snippet['turn_id']}")
             else:
                 sid = snippet["id"]
-                text = snippet_text(snippet)
-                cost = estimate_tokens(text)
-                if sid not in histories and manifest["history_tokens"] + cost > settings.background_tokens:
-                    manifest["dropped_background"].append({"at_turn": tid, "snippet_id": sid, "reason": "budget"})
-                    continue
                 if sid in histories:
                     block.append(f"BACKGROUND_REF {histories[sid]['ref']} (expanded at {histories[sid]['at_turn']})")
                 else:
                     ref = f"H{len(histories) + 1:04d}"
                     histories[sid] = {"ref": ref, "at_turn": tid}
                     manifest["history_definitions"][ref] = {"snippet_id": sid, "at_turn": tid}
-                    manifest["history_tokens"] += cost
+                    text = snippet_text(snippet)
+                    manifest["history_tokens"] += estimate_tokens(text)
                     block.append(f"{ref} [FULL]\n{text}")
             for view in snippet.get("images", []):
-                if len(selected_image_ids) >= settings.history_images_per_turn:
-                    break
-                rendered = render_image(view, tid)
-                if rendered:
-                    block.append(rendered)
-                    allowed[tid].add(view["id"])
-                    selected_image_ids.add(view["id"])
+                block.append(render_image(view, tid))
+                allowed[tid].add(view["id"])
+        for view in trace.get("retrieved_image_views", []):
+            block.append(render_image(view, tid))
+            allowed[tid].add(view["id"])
         for view in trace.get("pending_image_views", []):
             if view["origin_turn"] in preceding:
-                rendered = render_image(view, tid, current=True)
-                block.append(rendered)
+                block.append(render_image(view, tid))
                 allowed[tid].add(view["id"])
-        block.append("</BACKGROUND_READ_ONLY>")
-        block.append("ALLOWED_IMAGES: " + json.dumps(sorted(allowed[tid])))
+        block.extend(["</BACKGROUND_READ_ONLY>", "ALLOWED_IMAGES: " + json.dumps(sorted(allowed[tid]))])
         blocks.append("\n".join(block))
         preceding.add(tid)
     blocks.append("\nEXTRACTION TARGETS ONLY: " + json.dumps(manifest["target_turns"]) +
-                  "\nExtract CURRENT [Q...] assertions, mentions and episodes only. "
-                  "BACKGROUND is already stored: do not repeat its facts or episodes. "
-                  "Every entity needs source_text_ids citing CURRENT Q lines where it is mentioned "
-                  "(a resolved pronoun is valid). Empty facts is valid for a discussion of hypotheses. "
-                  "Return the four JSON arrays now.")
+                  "\nExtract all CURRENT Q-line assertions, mentions and episodes. "
+                  "BACKGROUND is already stored and only resolves references. Return the four JSON arrays.")
     prompt = "\n".join(blocks)
     manifest["allowed_images"] = {k: sorted(v) for k, v in allowed.items()}
     manifest["estimated_tokens"] = estimate_tokens(prompt)
-    if manifest["estimated_tokens"] > settings.prompt_tokens:
-        # No silent truncation of target interactions, and no extra extraction window.
-        raise ValueError("Extraction input exceeds configured budget; pending cache is preserved.")
     return prompt, manifest
 
 
-def qa_context(current, trace, pending, current_images):
-    blocks = ["RETRIEVED EVIDENCE:",
-              "IMAGE IDENTITY: image captions and similarity hits are candidates only; proximity "
-              "to a snippet does not associate that image with its named entity. Each image has its "
-              "own origin turn. Explicit stored crop links follow; these are model-supported links, "
-              "not independently verified identities.",
-              "STORED_IMAGE_ENTITY_LINKS: " + json.dumps(trace.get("image_entity_links", []), ensure_ascii=False)]
-    seen = set()
-    for fact in trace.get("facts", []):
-        blocks.append("FACT " + json.dumps(fact, ensure_ascii=False))
-    for snippet in trace.get("background", []):
-        if snippet["turn_id"] not in {p["id"] for p in pending} and snippet["id"] not in seen:
-            blocks.append(snippet_text(snippet))
-            blocks.extend(image_text(v) for v in snippet.get("images", []))
-            seen.add(snippet["id"])
-    blocks.append("ALL UNFLUSHED INTERACTIONS:")
+def qa_parts(current, trace, pending, current_images=None):
+    """No generated facts, captions, episodes or graph associations reach Reader."""
+    parts, placed = [], set()
+    selected = {a["id"]: a for a in trace.get("retrieved_images", [])}
+    all_pending = {p["id"]: p for p in pending}
+    interactions = {s["turn_id"]: s for s in trace.get("background", [])
+                    if s["turn_id"] not in all_pending}
     for turn in pending:
-        blocks.append(f"INTERACTION {turn['id']} DATE {turn['date']}\n"
-                      f"USER: {turn['user']}\nASSISTANT: {turn['assistant']}")
-        blocks.extend(image_text(v) for v in turn.get("image_views", []))
-    blocks.append(f"CURRENT USER {current['id']} DATE {current['date']}:\n{current['user']}")
-    blocks.extend(image_text(v) for v in current_images)
-    return "\n".join(blocks)
+        interactions[turn["id"]] = make_snippet(turn)
+        for attachment in turn["user_images"] + turn["assistant_images"]:
+            selected[attachment["id"]] = attachment
+
+    def text(value):
+        parts.append({"type": "text", "text": value})
+
+    def photo(attachment):
+        iid = attachment["id"]
+        if iid in placed:
+            text(f"IMAGE_REF {iid} (original image shown earlier)")
+            return
+        text(f"ORIGINAL IMAGE {iid} | sent in {attachment['turn_id']}:{attachment['role']}")
+        parts.append({"type": "image", "image_id": iid, "path": attachment["path"],
+                      "origin_turn": attachment["turn_id"], "role": attachment["role"]})
+        placed.add(iid)
+
+    text("RAW DIALOGUE (chronological; original messages):")
+    for snippet in sorted(interactions.values(), key=lambda s: (s["ordinal"], s["turn_id"])):
+        text("\n" + interaction_header(snippet))
+        for message in snippet["messages"]:
+            attachments = [a for a in snippet.get("attachments", []) if a["role"] == message["role"]]
+            text(message_text(message, attachments))
+            for attachment in attachments:
+                if attachment["id"] in selected:
+                    photo(selected[attachment["id"]])
+    if set(selected) - placed:
+        raise ValueError(f"Retrieved images lack provenance interactions: {sorted(set(selected) - placed)}")
+    text("\n" + interaction_header(current, current=True))
+    text(message_text(dialogue_message(current, "user"),
+                      current['user_images']))
+    for attachment in current["user_images"]:
+        photo(attachment)
+    return parts
+
+
+def qa_context(current, trace, pending, current_images=None):
+    return "\n".join(p["text"] if p["type"] == "text" else f"[ORIGINAL IMAGE {p['image_id']}]"
+                     for p in qa_parts(current, trace, pending, current_images))
 

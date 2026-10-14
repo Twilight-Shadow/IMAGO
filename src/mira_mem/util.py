@@ -48,5 +48,6 @@ def quote_spans(text: str, quote: str) -> list[list[int]]:
 
 
 def round_text(turn: dict) -> str:
-    return f"USER: {turn['user']}\nASSISTANT: {turn['assistant']}"
+    from .speakers import speaker_name
+    return f"{speaker_name(turn, 'user')}: {turn['user']}\n{speaker_name(turn, 'assistant')}: {turn['assistant']}"
 

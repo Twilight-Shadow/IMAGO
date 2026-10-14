@@ -1,5 +1,6 @@
 """Query-guided multi-seed fact-graph PPR, adapted independently from ViTA-HG."""
 import numpy as np
+from .temporal import date_bounds
 
 
 def in_window(fact, window):
@@ -10,9 +11,12 @@ def in_window(fact, window):
         return any(lo <= e["observed_date"] <= hi for e in fact["evidence"])
     valid = fact.get("valid_time") or {}
     if valid.get("date"):
-        return lo <= valid["date"] <= hi
+        start, end = date_bounds(valid["date"])
+        return start <= hi and end >= lo
     if valid.get("start") or valid.get("end"):
-        return (valid.get("start") or "0001-01-01") <= hi and (valid.get("end") or "9999-12-31") >= lo
+        start = date_bounds(valid["start"])[0] if valid.get("start") else "0001-01-01"
+        end = date_bounds(valid["end"])[1] if valid.get("end") else "9999-12-31"
+        return start <= hi and end >= lo
     return False
 
 

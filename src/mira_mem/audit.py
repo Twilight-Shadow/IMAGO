@@ -1,6 +1,8 @@
 """Deterministic integrity checks; these are not semantic accuracy scores."""
 from collections import Counter, defaultdict
 from .util import quote_spans, write_json
+from .speakers import dialogue_message, speaker_name
+from .context import message_text
 
 
 def audit_store(store):
@@ -11,9 +13,29 @@ def audit_store(store):
     for trace in traces:
         current = turns[trace["id"]]
         pi = trace["planner_input"]
-        if pi["current_user"] != current["user"] or "assistant" in pi:
-            errors.append({"kind": "current_answer_visibility", "turn": current["id"]})
-        for previous in pi["pending_interactions"]:
+        if isinstance(pi, list):
+            text = [p["text"] for p in pi if p["type"] == "text"]
+            marker = f"CURRENT INTERACTION {current['id']} "
+            start = next((i for i, t in enumerate(text) if t.startswith(marker)), len(text))
+            current_text = text[start:]
+            expected = message_text(dialogue_message(current, "user"), current["user_images"])
+            forbidden = [f"ASSISTANT ({current['id']}:assistant):"]
+            if current.get("speakers"):
+                forbidden.append(speaker_name(current, "assistant") + ":")
+                if trace.get("speakers") != current["speakers"]:
+                    errors.append({"kind": "speaker_identity", "turn": current["id"]})
+            if (expected not in current_text or
+                any(t.startswith(tuple(forbidden)) for t in current_text)):
+                errors.append({"kind": "current_answer_visibility", "turn": current["id"]})
+            image_ids = [p.get("image_id") for p in pi if p["type"] == "image"]
+            if image_ids != [a["id"] for a in current["user_images"]]:
+                errors.append({"kind": "planner_image_scope", "turn": current["id"]})
+            previous_rows = [{"id": tid} for tid in trace["pending_turn_ids"]]
+        else:
+            if pi["current_user"] != current["user"] or "assistant" in pi:
+                errors.append({"kind": "current_answer_visibility", "turn": current["id"]})
+            previous_rows = pi["pending_interactions"]
+        for previous in previous_rows:
             if previous["id"] not in turns or turns[previous["id"]]["ordinal"] >= current["ordinal"]:
                 errors.append({"kind": "future_pending", "turn": current["id"]})
         for snippet in trace["background"]:
@@ -38,6 +60,8 @@ def audit_store(store):
             turn = turns.get(ev["source_turn_id"])
             if not turn or ev["source_message_id"] != f"{turn['id']}:{ev['speaker']}" or not quote_spans(turn[ev["speaker"]], ev["source_quote"]):
                 errors.append({"kind": "invalid_fact_source", "fact": fact["id"]})
+            elif ev.get("speaker_name") and ev["speaker_name"] != speaker_name(turn, ev["speaker"]):
+                errors.append({"kind": "invalid_fact_speaker", "fact": fact["id"]})
     for link in graph["alignment"].values():
         image = graph["image"].get(link["image_id"], {})
         if link["entity_id"] not in graph["entity"] or link["crop_id"] not in {c["id"] for c in image.get("crops", [])}:
