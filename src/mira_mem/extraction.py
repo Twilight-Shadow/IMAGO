@@ -1,4 +1,4 @@
-"""Schema and provenance checks. Invalid claims are recorded, never repaired by a model."""
+"""Schema and provenance checks. Invalid claims are recorded and never accepted as facts."""
 import copy
 from .semantics import semantic_key, supported_assertion
 from datetime import date
@@ -9,11 +9,14 @@ from .speakers import speaker_name
 
 
 def validate_extraction(raw, turns, allowed, quote_sources=None):
+    if not isinstance(raw, dict):
+        raise ValueError("Extraction must be a JSON object with four arrays")
     for name in ("entities", "facts", "visual_mentions", "episodes"):
         if not isinstance(raw.get(name), list):
             raise ValueError(f"Missing extraction array: {name}")
     turn_map = {t["id"]: t for t in turns}
     raw = copy.deepcopy(raw)
+    inline_entities = set()
     # Inline named endpoints avoid dangling model-generated entity IDs. Only
     # explicit model-provided names/types with a valid current source are added.
     for fact in raw["facts"]:
@@ -34,6 +37,7 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
                     index += 1
                 existing = {**endpoint, "id": f"inline_{index}", "source_text_ids": []}
                 raw["entities"].append(existing)
+                inline_entities.add(existing["id"])
             existing.setdefault("source_text_ids", []).append(fact["source_text_id"])
             fact[field + "_id"] = existing["id"]
     # A role-qualified message ID has an unambiguous parent turn. This is syntax
@@ -67,6 +71,8 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
                 raise ValueError("Invalid or duplicate entity ID")
             if not all(isinstance(row.get(k), str) and row[k].strip() for k in ("name", "label")):
                 raise ValueError("Invalid entity name/label")
+            if normalize(row["label"]) in {"null", "none"}:
+                raise ValueError("Placeholder entity label is not a semantic type")
             tids = row.get("source_turn_ids")
             if not isinstance(tids, list) or not tids or any(t not in turn_map for t in tids):
                 raise ValueError("Entity source outside current cache")
@@ -127,6 +133,12 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
                 entities[eid]["source_turn_ids"] = sorted(set(entities[eid]["source_turn_ids"] + [evidence["source_turn_id"]]))
         except (KeyError, TypeError, ValueError) as exc:
             issues.append({"kind": "fact", "reason": str(exc), "record": row})
+    # Inline endpoints only exist because a fact proposed them. Rejected facts
+    # must not leave placeholder/orphan nodes to be covered by episode fallback.
+    used_endpoints = {f[key] for f in result["facts"] for key in ("subject_id", "object_id")}
+    for eid in inline_entities - used_endpoints:
+        entities.pop(eid, None)
+    result["entities"] = [row for row in result["entities"] if row["id"] in entities]
     for row in raw["visual_mentions"]:
         try:
             if row.get("entity_id") not in entities:
@@ -135,6 +147,9 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
             row = {**row, **evidence}
             if not isinstance(row.get("concept"), str) or not row["concept"].strip():
                 raise ValueError("Empty visual concept")
+            if row.get("identity_status") not in ("supported", "uncertain"):
+                issues.append({"kind": "unconfirmed_image_identity", "record": copy.deepcopy(row)})
+                row["identity_status"] = "uncertain"
             ids = row.get("candidate_image_ids")
             if not isinstance(ids, list) or any(not isinstance(x, str) for x in ids):
                 raise ValueError("Invalid candidate image IDs")
@@ -174,7 +189,8 @@ def validate_extraction(raw, turns, allowed, quote_sources=None):
         except (KeyError, TypeError, ValueError) as exc:
             issues.append({"kind": "episode", "reason": str(exc), "record": row})
     result["issues"] = issues
-    if raw["entities"] and not result["entities"]:
+    declared_entities = [row for row in raw["entities"] if isinstance(row, dict) and row.get("id") not in inline_entities]
+    if declared_entities and not result["entities"]:
         raise ValueError("All emitted entities failed validation; refusing an empty graph commit")
     if any(issue["kind"] == "fact" for issue in issues) and not result["facts"]:
         raise ValueError("All emitted facts failed validation; refusing an empty graph commit")

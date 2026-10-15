@@ -1,7 +1,7 @@
 """Benchmark questions and supplied captions never enter runtime turns."""
 import json
 from pathlib import Path
-from .speakers import profile_speakers
+from .speakers import profile_speakers, check_speakers
 
 
 def load_scenario(dataset_root: Path, scenario: str) -> list[dict]:
@@ -45,6 +45,26 @@ def user_view(turn: dict) -> dict:
     """Construct a fresh object: hidden attachment metadata is absent."""
     return {k: turn[k] for k in ("id", "key", "scenario", "session_id", "date", "date_precision",
                                  "user", "user_images", "source_file", "ordinal", "speakers") if k in turn}
+
+
+def check_source_turn(previous: dict, incoming: dict):
+    """A resumed turn must be the same source interaction, including attachments."""
+    check_speakers(previous, incoming)
+    fields = ("id", "key", "scenario", "session_id", "date", "date_precision", "ordinal",
+              "user", "assistant", "user_images", "assistant_images", "source_file")
+    changed = [key for key in fields if previous.get(key) != incoming.get(key)]
+    if changed:
+        raise ValueError(f"Replay source changed at {incoming['id']}: {', '.join(changed)}. "
+                         "Use a fresh output instead of mixing histories.")
+
+
+def check_replay_prefix(stored: list[dict], incoming: list[dict]):
+    expected = incoming[:len(stored)]
+    if [t["id"] for t in stored] != [t["id"] for t in expected]:
+        raise ValueError("Stored interactions must form the exact replay prefix; "
+                         "gaps, reordering and shortened prefixes would expose future history.")
+    for previous, turn in zip(stored, expected):
+        check_source_turn(previous, turn)
 
 
 def evidence_message(turn: dict, message_id: str) -> tuple[str, str]:

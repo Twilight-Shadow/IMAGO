@@ -83,6 +83,8 @@ def audit_store(store):
         for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
             usage[k] += call.get("usage", {}).get(k, 0)
     commits = store.all("commit")
+    validation_issues = Counter(issue["kind"] for commit in commits
+                                for issue in commit.get("validation_issues", []))
     coverage = {k: sum(c["coverage"][k] for c in commits)
                 for k in ("target_memberships", "llm_covered", "vote_added", "fallback_added")}
     merge_examples = [m for c in commits for m in c["entity_merges"] if m["similarity"] is not None and not m["exact"]]
@@ -92,6 +94,7 @@ def audit_store(store):
               "pending_rounds": len(store.pending()), "counts": {k: len(v) for k, v in graph.items()},
               "crops": sum(len(d["crops"]) for d in graph["image"].values()),
               "fact_evidence_records": evidence_count, "integrity_errors": errors,
+              "validation_issues": dict(validation_issues),
               "coverage": coverage, "call_counts": dict(call_types), "usage": dict(usage),
               "alignment_status": dict(Counter(d["status"] for d in decisions)),
               "historical_alignment_decisions": sum(d.get("historical_image", False) for d in decisions),

@@ -2,6 +2,7 @@ import argparse
 import fcntl
 import json
 import os
+from datetime import date
 from pathlib import Path
 from .config import Settings, select_gpu
 from .dataset import load_scenario
@@ -16,7 +17,7 @@ def main():
     parser.add_argument("--scenario", default="Dog_Behavior_Research_Academic_Life")
     parser.add_argument("--output", type=Path, default=Path("runs/dog_split_v1"))
     parser.add_argument("--source-run", type=Path, help="Existing memory to reindex into a fresh output")
-    parser.add_argument("--gpu", type=int, default=4, choices=[4])
+    parser.add_argument("--gpu", type=int, default=4, choices=[3, 4])
     parser.add_argument("--limit", type=int)
     parser.add_argument("--no-final-flush", action="store_true")
     parser.add_argument("--question")
@@ -111,7 +112,9 @@ def main():
             else:
                 source = root / "data/MemGallery/data/dialog" / (args.scenario + ".json")
                 speakers = profile_speakers(json.loads(source.read_text()) if source.is_file() else {})
-            day = args.date or (previous[-1]["date"] if previous else "2026-10-14")
+            # Online relative time belongs to today's interaction, not the last
+            # archived dataset session. Historical simulations can pass --date.
+            day = date.fromisoformat(args.date).isoformat() if args.date else date.today().isoformat()
             identifier = stable_id("query_v2", args.question, store.revision, day, len(previous),
                                    MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, speakers,
                                    settings.to_dict(), READER, PLANNER)
@@ -135,6 +138,7 @@ def main():
         report = audit_store(store)
         print(json.dumps({"audit": str(output / "audit.json"), "completed_rounds": report["completed_rounds"],
                           "counts": report["counts"], "integrity_errors": report["integrity_errors"],
+                          "validation_issues": report["validation_issues"],
                           "call_counts": report["call_counts"], "usage": report["usage"]}), flush=True)
 
 

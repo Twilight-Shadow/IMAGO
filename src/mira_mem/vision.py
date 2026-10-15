@@ -14,28 +14,14 @@ from .image_io import model_image, restore_mask
 
 
 def simple_concept(value):
-    """Cheap noun-category normalization, without another model call."""
+    """Validate the LLM's short category without guessing its semantic head."""
     text = normalize(value)
-    text = re.split(r"\b(?:with|on|in|near|against|beside|under|wearing|that|which|of)\b", text)[0].strip()
-    text = re.sub(r"^(?:a|an|the|close up|portrait|photo|image|picture)\s+", "", text)
-    aliases = {"spaniel": "dog", "retriever": "dog", "puppy": "dog", "poodle": "dog", "terrier": "dog",
-               "kitten": "cat", "baubles": "ornament", "ears": "ear", "eyes": "eye"}
-    nouns = ("tennis racket", "traffic light", "fire hydrant", "coffee cup", "water bottle",
-             "dog", "cat", "person", "bird", "horse", "cup", "mug", "bottle", "laptop", "phone", "book",
-             "notebook", "table", "desk", "chair", "sofa", "bed", "blanket", "pillow", "curtain",
-             "tree", "plant", "flower", "grass", "bowl", "plate", "toy", "ball", "collar", "leash",
-             "ear", "eye", "nose", "tongue", "paw", "tail", "clipboard", "paper", "pen", "door", "window")
-    matches = []
-    for word in (*nouns, *aliases):
-        for m in re.finditer(r"(?<!\w)" + re.escape(word) + r"(?:s)?(?!\w)", text):
-            matches.append((m.end(), len(word), aliases.get(word, word)))
-    if matches:
-        return max(matches)[2]
-    text = re.sub(r"\b(?:red|blue|green|golden|brown|white|black|tan|long|short|wavy|curly|soft|small|large)\b", "", text)
-    words = re.findall(r"[a-z]+(?:-[a-z]+)?", text)
-    if not words or len(words) > 3 or words[-1] in {"pattern", "color", "colour", "texture", "scene", "view", "shot"}:
+    text = re.sub(r"^(?:a|an|the)\s+", "", text)
+    # Multiword categories are atomic prompts: hot dog, bird cage, eye shadow.
+    # Long descriptions fail explicitly instead of turning into another object.
+    if not re.fullmatch(r"[a-z]+(?:-[a-z]+)?(?: [a-z]+(?:-[a-z]+)?){0,2}", text):
         return ""
-    return " ".join(words)
+    return text
 
 
 class SAM3:
@@ -172,7 +158,7 @@ class ImageManager:
         concept = simple_concept(concept)
         if not concept:
             return []
-        cache_key = stable_id("ground_short_v2", descriptor["content_sha256"], self.sam.version, concept)
+        cache_key = stable_id("ground_category_v3", descriptor["content_sha256"], self.sam.version, concept)
         # A cached concept maps to canonical IDs, including the empty failure result.
         if cache_key in descriptor["grounded_concepts"]:
             self.stats["grounding_cache_hits"] += 1
@@ -212,11 +198,17 @@ class ImageManager:
 
     def ensure_query(self, attachment):
         """Evaluation query images are encoded, never captioned/segmented/ingested."""
-        if self.store.get("query_image", attachment["id"]):
-            return
+        signature = hashlib.sha256(Path(attachment["path"]).read_bytes()).hexdigest()
+        old = self.store.get("query_image", attachment["id"])
+        if old:
+            if old.get("content_sha256") != signature or old["key"] != attachment["key"]:
+                raise ValueError("A query image ID must not change pixels or namespace")
+            return old
         descriptor = {**attachment, "caption": "", "crops": [], "version": 0,
+                      "content_sha256": signature,
                       "vector": self.emb.image([attachment["path"]])[0].tolist()}
         self.store.put("query_image", attachment["id"], descriptor)
+        return descriptor
 
     def align(self, graph, mention, canonical_entity_id, cache_id):
         decisions = []
@@ -227,8 +219,9 @@ class ImageManager:
             previous = {c["id"] for c in descriptor["crops"]}
             ids = self.ground(descriptor, mention["concept"])
             graph["image"][iid] = descriptor
-            status = ("grounding_failed" if not ids else "identity_uncertain" if mention.get("identity_status") == "uncertain"
-                      else "ambiguous" if len(ids) > 1 else "accepted")
+            status = ("invalid_concept" if not simple_concept(mention["concept"]) else
+                      "grounding_failed" if not ids else "identity_uncertain" if mention.get("identity_status") != "supported"
+                      else "accepted")
             decision_id = stable_id("align", cache_id, canonical_entity_id, mention["source_message_id"],
                                     mention["source_quote"], iid, mention["concept"])
             decision = {"id": decision_id, "entity_id": canonical_entity_id, "image_id": iid,
@@ -239,12 +232,15 @@ class ImageManager:
                         "reused_crop_ids": [cid for cid in ids if cid in previous]}
             graph["decision"][decision_id] = decision
             if status == "accepted":
-                alignment_id = stable_id("link", canonical_entity_id, iid, ids[0])
-                alignment = graph["alignment"].setdefault(
-                    alignment_id, {"id": alignment_id, "entity_id": canonical_entity_id, "image_id": iid,
-                                   "crop_id": ids[0], "evidence": [], "created_revision": self.store.revision + 1})
-                if decision_id not in alignment["evidence"]:
-                    alignment["evidence"].append(decision_id)
+                # A mention can refer to several segmented instances. Multiplicity
+                # does not invalidate grounding; preserve each distinct crop link.
+                for crop_id in ids:
+                    alignment_id = stable_id("link", canonical_entity_id, iid, crop_id)
+                    alignment = graph["alignment"].setdefault(
+                        alignment_id, {"id": alignment_id, "entity_id": canonical_entity_id, "image_id": iid,
+                                       "crop_id": crop_id, "evidence": [], "created_revision": self.store.revision + 1})
+                    if decision_id not in alignment["evidence"]:
+                        alignment["evidence"].append(decision_id)
             decisions.append(decision)
         if not mention["candidate_image_ids"]:
             did = stable_id("unresolved", cache_id, canonical_entity_id, mention["source_message_id"], mention["source_quote"])

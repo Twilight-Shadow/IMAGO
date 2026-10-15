@@ -128,8 +128,18 @@ pronouns in the same cache; e.g. use Milo throughout, not separate 'the dog' and
 Facts name endpoints inline with name and label; the program unifies these with the
 entity catalog. Do not invent IDs for fact endpoints. Entities used by visual
 mentions and episode bindings must also be declared in entities with their IDs.
-Labels may include Person, Animal, Place, Object, Event, Concept, Measurement,
-AttributeValue. Endpoint names are nonempty strings, never JSON booleans or numbers.
+Labels may include Person, Animal, Organization, Place, Object, Event, Concept,
+Measurement, AttributeValue. Use Organization for companies, brands and institutions;
+Person is for individual people, not a company mentioned as a product brand.
+Endpoint names are nonempty strings, never JSON booleans or numbers. Do not create
+placeholder endpoints such as null for an unknown answer; omit that proposed fact.
+Both endpoints must carry meaningful content. Never put the entire assertion into
+predicate and fill object with null/None/true. Split property statements into a
+relation and a value: 'Purifiers have quiet sleep modes' becomes purifiers --have
+feature--> quiet sleep modes (Concept). 'Alex does not want a loud purifier' becomes
+Alex --does not want--> loud purifier (Object). 'Filters should be replaced every
+six months' becomes filters --have recommended replacement interval--> six months
+(Measurement). Each example has two real endpoints; do the same for other assertions.
 Keep numbers, ranges and units as explicit endpoint values (e.g. "28 square metres").
 Example: 'Nora's workshop measures 28 square metres' gives workshop --has area-->
 28 square metres (Measurement), not Nora --has area--> workshop.
@@ -166,8 +176,10 @@ resolved pronoun. Select image IDs only from ALLOWED_IMAGES of that source turn.
 The concept is ONLY a simple object CATEGORY: dog, cat, cup, laptop, ear, tennis
 racket. Do not use names, breed names, colors, coat patterns, camera framing,
 locations, behavior or descriptive sentences as segmentation prompts. Preserve
-such details in facts/captions, not the SAM concept. One generic category can
-ground multiple instances; do not assume this resolves their identities.
+such details in facts/captions, not the SAM concept. A mention can correspond to
+multiple crops or images. Do not require a unique instance or mark identity as
+uncertain merely because several matching objects may be segmented. All valid
+segmented crops in selected images can link to the mentioned entity.
 Use identity_status uncertain when the dialogue doubts/mixes up image identity;
 choose [] when no image is supported. Grounding cannot erase textual uncertainty.
 

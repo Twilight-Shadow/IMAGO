@@ -15,7 +15,7 @@ from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "named-speakers-always-visual-v1"
+RETRIEVAL_VERSION = "named-speakers-always-visual-snapshot-v2"
 
 
 def validate_plan(raw, question, image_ids=()):
@@ -113,6 +113,9 @@ def validate_plan(raw, question, image_ids=()):
 class Retriever:
     def __init__(self, store, gateway, emb, images, settings):
         self.store, self.gateway, self.emb, self.images, self.settings = store, gateway, emb, images, settings
+        self._reset_indexes()
+
+    def _reset_indexes(self):
         self._revision, self._graph = None, None
         self.entity_index, self.episode_index, self.visual_index = CosineIndex(), CosineIndex(), CosineIndex()
         self.visual_rows = {}
@@ -147,18 +150,26 @@ class Retriever:
             self.sending_index.upsert((iid, vector) for (iid, _), vector in zip(sending, vectors))
 
     def graph(self):
-        if self._graph is None:
-            self._graph = self.store.graph()
-            self._revision = self.store.revision
-            self._update_indexes((kind, key, row) for kind, rows in self._graph.items() for key, row in rows.items())
-            self.matcher = NativeMatcher(self._graph["entity"], self._graph["episode"])
-        elif self._revision != self.store.revision:
-            changes = self.store.graph_changes(self._revision)
-            for kind, key, data in changes:
-                self._graph[kind][key] = data
+        if self._graph is not None and self._revision == self.store.revision:
+            return self._graph
+        try:
+            if self._graph is None:
+                graph = self.store.graph()
+                changes = [(kind, key, row) for kind, rows in graph.items() for key, row in rows.items()]
+            else:
+                graph = self._graph
+                changes = self.store.graph_changes(self._revision)
+                for kind, key, data in changes:
+                    graph[kind][key] = data
             self._update_indexes(changes)
+            matcher = NativeMatcher(graph["entity"], graph["episode"])
+            self._graph, self.matcher = graph, matcher
             self._revision = self.store.revision
-            self.matcher = NativeMatcher(self._graph["entity"], self._graph["episode"])
+        except Exception:
+            # An API failure can interrupt index updates after some rows changed.
+            # Rebuild all views on retry; never publish a partially indexed revision.
+            self._reset_indexes()
+            raise
         return self._graph
 
     def retrieve(self, current, pending):

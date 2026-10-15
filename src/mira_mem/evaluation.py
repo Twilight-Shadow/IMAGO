@@ -2,14 +2,13 @@
 import hashlib
 import json
 from pathlib import Path
-from .dataset import load_scenario
+from .dataset import load_scenario, check_replay_prefix
 from .metrics import aggregate, score_answer
 from .prompts import READER, PLANNER
 from .util import stable_id, write_json
 from .matching import MATCHER_VERSION
 from .answers import ANSWER_PROTOCOL
 from .retrieval import RETRIEVAL_VERSION
-from .speakers import check_speakers
 
 UPSTREAM_REVISION = "a93959e1e978a6a7d77798ae92c2ffe41c538c62"
 UPSTREAM_METRICS = "https://github.com/YuanchenBei/Mem-Gallery/blob/" + UPSTREAM_REVISION + "/benchmark/memengine/evaluate/evaluation.py"
@@ -20,8 +19,7 @@ def evaluate_scenario(memory, dataset_root, progress=None):
     turns = load_scenario(dataset_root, store.scenario)
     if {t["id"] for t in store.all("turn")} != {t["id"] for t in turns} or store.pending():
         raise ValueError("Evaluation requires the complete scenario and an empty pending cache.")
-    for turn in turns:
-        check_speakers(store.get("turn", turn["id"]), turn)
+    check_replay_prefix(store.all("turn"), turns)
     source = Path(dataset_root) / "data/dialog" / (store.scenario + ".json")
     document = json.loads(source.read_text())
     questions = document["human-annotated QAs"]
@@ -43,7 +41,10 @@ def evaluate_scenario(memory, dataset_root, progress=None):
     for number, qa in enumerate(questions, 1):
         # Prepare inputs before reading the reference answer or clue annotations.
         qid = stable_id("eval_raw_v2", store.scenario, number, qa["question"], before, READER, PLANNER,
-                        MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, manifest["speakers"], manifest["settings"])
+                         MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, manifest["speakers"], manifest["settings"],
+                         getattr(getattr(memory, "gateway", None), "model", None),
+                         getattr(getattr(memory, "gateway", None), "url", None),
+                         getattr(getattr(memory, "emb", None), "version", None), qa.get("question_image"))
         current = {"id": qid, "key": store.scenario + "::" + qid, "scenario": store.scenario,
                    "session_id": "evaluation", "date": turns[-1]["date"], "date_precision": "day",
                    "user": qa["question"], "user_images": [], "ordinal": len(turns) + number,

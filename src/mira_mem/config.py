@@ -41,8 +41,8 @@ class Settings:
 
 def select_gpu(index: int = 4) -> dict:
     """Resolve the physical nvidia-smi index BEFORE importing torch."""
-    if index != 4:
-        raise ValueError("This deployment is restricted to physical GPU 4.")
+    if index not in (3, 4):
+        raise ValueError("This deployment is restricted to physical GPU 3 or 4.")
     if "torch" in sys.modules:
         raise RuntimeError("GPU isolation must precede torch imports.")
     uuid = subprocess.check_output(
