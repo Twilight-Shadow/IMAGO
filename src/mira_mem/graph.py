@@ -6,22 +6,33 @@ from .semantics import semantic_key
 from .index import CosineIndex
 from .temporal import date_bounds
 from .util import normalize, stable_id, canonical_json
+from .invariants import fact_supported_entity_ids
 
 
 def merge_extraction(graph, extraction, emb, settings, cache_id):
     mapping, merge_log = {}, []
-    entity_indexes = defaultdict(CosineIndex)
+    endpoints = {f[key] for f in extraction["facts"] for key in ("subject_id", "object_id")}
+    supported_history = fact_supported_entity_ids(graph)
+    rows = {row["id"]: row for row in extraction["entities"]}
+    if len(rows) != len(extraction["entities"]) or not endpoints <= rows.keys():
+        raise ValueError("Invalid fact endpoint catalog")
+    for row in rows.values():
+        historical_id = row.get("historical_entity_id")
+        if historical_id is not None:
+            if historical_id not in supported_history:
+                raise ValueError("Historical entity has no fact support")
+        elif row["id"] not in endpoints:
+            raise ValueError("Cannot admit an entity without an accepted fact")
+    index = CosineIndex()
     exact_entities = {}
     for eid, row in graph["entity"].items():
-        label = normalize(row["label"])
-        entity_indexes[label].upsert([(eid, row["vector"])])
+        index.upsert([(eid, row["vector"])])
         for name in [row["name"]] + row.get("aliases", []):
-            exact_entities[(normalize(name), label)] = row
-    vectors = emb.text([x["name"] for x in extraction["entities"]])
-    for row, vector in zip(extraction["entities"], vectors):
-        label = normalize(row["label"])
-        exact = exact_entities.get((normalize(row["name"]), label))
-        index = entity_indexes[label]
+            exact_entities[normalize(name)] = row
+    new_rows = [row for row in rows.values() if not row.get("historical_entity_id")]
+    vectors = emb.text([x["name"] for x in new_rows])
+    for row, vector in zip(new_rows, vectors):
+        exact = exact_entities.get(normalize(row["name"]))
         score = 1.0 if exact else None
         target = exact
         if target is None and index.ids:
@@ -29,8 +40,8 @@ def merge_extraction(graph, extraction, emb, settings, cache_id):
             if similarity >= settings.entity_threshold:
                 target, score = graph["entity"][best_id], similarity
         if target is None:
-            eid = stable_id("entity", row["label"].casefold(), row["name"].casefold(), cache_id, row["id"])
-            target = {"id": eid, "name": row["name"], "label": row["label"], "aliases": [],
+            eid = stable_id("entity", row["name"].casefold(), cache_id, row["id"])
+            target = {"id": eid, "name": row["name"], "aliases": [],
                       "vector": vector.tolist(), "source_turn_ids": [], "source_cache_ids": []}
             graph["entity"][eid] = target
             index.upsert([(eid, vector)])
@@ -39,9 +50,20 @@ def merge_extraction(graph, extraction, emb, settings, cache_id):
         target["source_turn_ids"] = sorted(set(target["source_turn_ids"] + row["source_turn_ids"]))
         target["source_cache_ids"] = sorted(set(target["source_cache_ids"] + [cache_id]))
         mapping[row["id"]] = target["id"]
-        exact_entities[(normalize(row["name"]), label)] = target
+        exact_entities[normalize(row["name"])] = target
         merge_log.append({"local_id": row["id"], "name": row["name"], "canonical_id": target["id"],
                           "canonical_name": target["name"], "similarity": score, "exact": exact is not None})
+
+    for row in rows.values():
+        if not row.get("historical_entity_id"):
+            continue
+        target = graph["entity"][row["historical_entity_id"]]
+        target["source_turn_ids"] = sorted(set(target.get("source_turn_ids", []) + row["source_turn_ids"]))
+        target["source_cache_ids"] = sorted(set(target.get("source_cache_ids", []) + [cache_id]))
+        mapping[row["id"]] = target["id"]
+        merge_log.append({"local_id": row["id"], "name": row["name"], "canonical_id": target["id"],
+                          "canonical_name": target["name"], "similarity": 1.0, "exact": True,
+                          "historical_reference": True})
 
     merge_fact_relations(graph, extraction["facts"], mapping, emb, settings, cache_id)
     episode_ids = []

@@ -3,13 +3,14 @@ import copy
 import time
 from .context import render_extraction, qa_context, qa_parts
 from .dataset import user_view, check_source_turn, check_replay_prefix
-from .extraction import validate_extraction
+from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
 from .prompts import EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
 from .answers import parse_answer, ANSWER_PROTOCOL
 from .retrieval import RETRIEVAL_VERSION
 from .prompts import PLANNER
+from .invariants import assert_fact_backed_graph
 
 
 class MemorySystem:
@@ -20,28 +21,20 @@ class MemorySystem:
     def _extract(self, cache_id, turns, prompt, manifest):
         """Retry invalid output twice against the same original source, never weaken validation."""
         problem = None
+        historical_graph = self.store.graph()
         for attempt in range(3):
             system = EXTRACTOR
             if attempt:
                 system += (
                     f"\n\nOUTPUT VALIDATION RETRY {attempt}/2\n"
-                    f"The previous response failed validation: {problem}\n"
-                    "Extract again from the original CURRENT INTERACTIONS below. Return a complete "
-                    "JSON object with entities, facts, visual_mentions and episodes arrays. "
-                    "Use only the displayed Q sentence IDs for source_text_id/source_text_ids; "
-                    "turn IDs and image IDs are not sentence IDs. Every fact needs two meaningful "
-                    "named endpoints with nonempty string name and label; null is not an endpoint. "
-                    "Move an action, object or attribute value out of an overlong predicate into "
-                    "the object when supported by the source. Preserve every qualification, "
-                    "negation and time. Do not invent endpoints or invent facts to satisfy a count. "
-                    "Empty arrays are valid when the source supports no items. Use actual named "
-                    "speakers, not user/assistant as person names. Check JSON structure and citations "
-                    "before returning the complete extraction."
+                    f"Validation error: {problem}\n"
+                    "Correct this error and return the complete extraction from the original input."
                 )
             raw = None
             try:
                 raw = self.gateway.complete("extraction", system, prompt)
-                extraction = validate_extraction(raw, turns, manifest["allowed_images"], manifest["quote_sources"])
+                extraction = validate_named_extraction(raw, turns, manifest["allowed_images"],
+                                                 manifest["quote_sources"], historical_graph)
             except ValueError as exc:
                 problem = str(exc)
                 identifier = stable_id("extraction_attempt", cache_id, system, prompt)
@@ -82,6 +75,7 @@ class MemorySystem:
                 graph["episode"][eid]["vector"] = vector.tolist()
             for mention in extraction["visual_mentions"]:
                 self.images.align(graph, mention, mapping[mention["entity_id"]], cache_id)
+            assert_fact_backed_graph(graph)
             result = self.store.commit_graph(graph, cache_id, turns, {
                 "reason": reason, "estimated_cache_tokens": sum(estimate_tokens(round_text(t)) for t in turns),
                 "prompt_manifest": {k: v for k, v in manifest.items() if k not in ("prompt", "system_prompt")},

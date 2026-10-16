@@ -15,7 +15,7 @@ from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "named-speakers-always-visual-snapshot-v2"
+RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v3"
 
 
 def validate_plan(raw, question, image_ids=()):
@@ -106,6 +106,7 @@ def validate_plan(raw, question, image_ids=()):
                         "visual_queries": list(dict.fromkeys(descriptions)),
                         "query_image_ids": list(dict.fromkeys(attached))})
     return {**raw, "query": raw.get("query") or question, "route": route, "time_window": window,
+            "vertices": [{"id": v["id"], "text": v["text"]} for v in vertices],
             "visual_queries": visuals, "visual_items": cleaned,
             "discarded_query_image_bindings": discarded_bindings}
 

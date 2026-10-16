@@ -21,7 +21,7 @@ def snippet_text(snippet):
 
 
 def image_text(view):
-    objects = "; ".join(f"{k} x {v}" for k, v in view["grounded_objects"].items()) or "(none grounded)"
+    objects = "; ".join(f"{v} x {k}" for k, v in view["grounded_objects"].items()) or "(none grounded)"
     return (f"IMAGE {view['id']} version={view['version']} origin={view['origin_turn']} role={view['role']}\n"
             f"caption: {view['caption']}\ngrounded_objects: {objects}")
 
@@ -67,7 +67,7 @@ def planner_parts(current, pending, current_views):
 
 
 def provenance_context(store, provenance, current, graph):
-    """Add one complete predecessor/successor per original evidence turn, once."""
+    """Add one complete predecessor/successor, stopping at session boundaries."""
     turns = sorted((t for t in store.all("turn") if t["ordinal"] < current["ordinal"]),
                    key=lambda t: (t["ordinal"], t["id"]))
     positions = {t["id"]: i for i, t in enumerate(turns)}
@@ -76,6 +76,8 @@ def provenance_context(store, provenance, current, graph):
         pos = positions[tid]
         for adjacent in (pos - 1, pos + 1):
             if 0 <= adjacent < len(turns):
+                if turns[adjacent].get("session_id") != turns[pos].get("session_id"):
+                    continue
                 neighbor = turns[adjacent]["id"]
                 reason = {"kind": "neighbor", "anchor_turn": tid,
                           "direction": "before" if adjacent < pos else "after"}
@@ -112,7 +114,7 @@ def render_extraction(turns, traces, store, settings):
         for role in ("user", "assistant"):
             block.append(f"{speaker_name(turn, role)}: (message_id={tid}:{role}; turn_id={tid})")
             for part in re.finditer(r"\S.*?(?:[.!?](?=\s|$)|$)", turn[role], re.S):
-                qid = f"Q{len(manifest['quote_sources']) + 1:03d}"
+                qid = f"TEXT_{len(manifest['quote_sources']) + 1:03d}"
                 manifest["quote_sources"][qid] = {"source_turn_id": tid,
                     "source_message_id": f"{tid}:{role}", "source_quote": part.group()}
                 block.append(f"[{qid}] {part.group()}")
@@ -159,9 +161,7 @@ def render_extraction(turns, traces, store, settings):
         block.extend(["</BACKGROUND_READ_ONLY>", "ALLOWED_IMAGES: " + json.dumps(sorted(allowed[tid]))])
         blocks.append("\n".join(block))
         preceding.add(tid)
-    blocks.append("\nEXTRACTION TARGETS ONLY: " + json.dumps(manifest["target_turns"]) +
-                  "\nExtract all CURRENT Q-line assertions, mentions and episodes. "
-                  "BACKGROUND is already stored and only resolves references. Return the four JSON arrays.")
+    blocks.append("\nEXTRACTION TARGETS ONLY: " + json.dumps(manifest["target_turns"]))
     prompt = "\n".join(blocks)
     manifest["allowed_images"] = {k: sorted(v) for k, v in allowed.items()}
     manifest["estimated_tokens"] = estimate_tokens(prompt)

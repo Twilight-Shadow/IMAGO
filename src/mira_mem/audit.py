@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 from .util import quote_spans, write_json
 from .speakers import dialogue_message, speaker_name
 from .context import message_text
+from .invariants import fact_support_errors, fact_supported_entity_ids
 
 
 def audit_store(store):
@@ -10,6 +11,7 @@ def audit_store(store):
     turns = {t["id"]: t for t in store.all("turn")}
     traces = store.all("trace")
     graph = store.graph()
+    errors.extend(fact_support_errors(graph))
     for trace in traces:
         current = turns[trace["id"]]
         pi = trace["planner_input"]
@@ -94,6 +96,7 @@ def audit_store(store):
               "pending_rounds": len(store.pending()), "counts": {k: len(v) for k, v in graph.items()},
               "crops": sum(len(d["crops"]) for d in graph["image"].values()),
               "fact_evidence_records": evidence_count, "integrity_errors": errors,
+              "fact_supported_entities": len(fact_supported_entity_ids(graph)),
               "validation_issues": dict(validation_issues),
               "coverage": coverage, "call_counts": dict(call_types), "usage": dict(usage),
               "alignment_status": dict(Counter(d["status"] for d in decisions)),
