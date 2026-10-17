@@ -9,22 +9,59 @@ from .prompts import PLANNER
 from .context import planner_parts, provenance_context, message_text
 from .matching import NativeMatcher
 from .ppr import query_guided_ppr
-from .util import normalize
+from .util import normalize, stable_id
 from .vision import image_view
 from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v3"
+RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v5"
 
 
 def validate_plan(raw, question, image_ids=()):
+    if not isinstance(raw, dict):
+        raise ValueError("Planner must return a JSON object")
     vertices, edges = raw.get("vertices"), raw.get("hyperedges")
     if not isinstance(vertices, list) or not vertices or not isinstance(edges, list) or not edges:
         raise ValueError("Planner must return a nonempty query hypergraph")
-    ids = [v["id"] for v in vertices]
-    if len(set(ids)) != len(ids) or any(not isinstance(v.get("text"), str) or not v["text"].strip() for v in vertices):
+    if any(not isinstance(v, dict) or not isinstance(v.get("id"), str) or not v["id"].strip()
+           or not isinstance(v.get("text"), str) or not v["text"].strip() for v in vertices):
         raise ValueError("Invalid query vertices")
+    ids = [v["id"] for v in vertices]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Invalid query vertices")
+    if any(not isinstance(e, dict) or not isinstance(e.get("id"), str)
+           or not e["id"].strip() or not isinstance(e.get("vertices"), list) for e in edges):
+        raise ValueError("Invalid query incidence")
+    edge_ids = [e["id"] for e in edges]
+    if len(set(edge_ids)) != len(edge_ids):
+        raise ValueError("Invalid query incidence")
+    # Providers may repeat a declared vertex object instead of its string ID.
+    # Canonicalize only explicit known references, preserving an audit trail;
+    # never infer an ID from a name or accept conflicting reference text.
+    declared = {item["id"]: item for item in edges + vertices}
+    reference_normalization = []
+    normalized_edges = []
+    for edge in edges:
+        refs = []
+        for position, ref in enumerate(edge["vertices"]):
+            if isinstance(ref, dict):
+                rid = ref.get("id")
+                if (set(ref) - {"id", "text"} or not isinstance(rid, str) or rid not in declared
+                        or ("text" in ref and ref["text"] != declared[rid].get("text"))):
+                    raise ValueError("Invalid query incidence reference")
+                reference_normalization.append({"edge_id": edge["id"], "position": position,
+                                                "from": copy.deepcopy(ref), "to": rid})
+                refs.append(rid)
+            elif isinstance(ref, str):
+                refs.append(ref)
+            else:
+                raise ValueError("Invalid query incidence reference")
+        normalized_edges.append({**edge, "vertices": refs})
+    if reference_normalization:
+        raw = copy.deepcopy(raw)
+        edges = raw["hyperedges"] = normalized_edges
+        raw["incidence_reference_normalization"] = reference_normalization
     # Some planners explicitly compose an edge from named earlier edges.
     # Resolve that DAG to the union of its declared vertices, without an LLM
     # repair or guessing any missing entity. Cycles/unknown references fail.
@@ -92,7 +129,11 @@ def validate_plan(raw, question, image_ids=()):
         if not isinstance(text, str) or not text.strip():
             raise ValueError("Visual item needs sending-context query text")
         if not isinstance(descriptions, list) or any(not isinstance(v, str) or not v.strip() for v in descriptions):
-            raise ValueError("Invalid per-item visual queries")
+            raise ValueError(
+                f"visual_items[{item['id']}].visual_queries must contain nonempty "
+                "appearance-description STRINGS, or be []. Image IDs and objects are "
+                "not descriptions. Put CURRENT image ID strings only in query_image_ids; "
+                "do not bind historical images there.")
         if not isinstance(attached, list) or any(not isinstance(v, str) for v in attached):
             raise ValueError("Invalid query image bindings")
         # Cache captions can tempt the planner to bind an older image as an
@@ -173,13 +214,41 @@ class Retriever:
             raise
         return self._graph
 
+    def _plan(self, current, planner_input):
+        """Retry malformed plans against the same input; never guess missing anchors."""
+        problem = None
+        for attempt in range(3):
+            system = PLANNER
+            if problem is not None:
+                system += (
+                    f"\n\nOUTPUT VALIDATION RETRY {attempt}/2\n"
+                    f"Validation error: {problem}\n"
+                    "Return the complete corrected plan for the original input. "
+                    "Fix the field named in the validation error; preserve valid fields."
+                )
+            raw = None
+            try:
+                raw = self.gateway.complete("planner", system, planner_input)
+                plan = validate_plan(raw, current["user"],
+                                     [a["id"] for a in current["user_images"]])
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                problem = f"{type(exc).__name__}: {exc}"
+                identifier = stable_id("planner_attempt", current["id"], system, planner_input)
+                self.store.put("planner_attempt", identifier, {
+                    "id": identifier, "turn_id": current["id"], "attempt": attempt + 1,
+                    "status": "invalid", "error": problem, "raw": raw,
+                    "system_prompt": system})
+                if attempt == 2:
+                    raise ValueError("Planner failed validation after 3 attempts: " + problem) from exc
+                continue
+            return plan, attempt + 1
+
     def retrieve(self, current, pending):
         start = time.perf_counter()
         current_views = self.images.visible([a["id"] for a in current["user_images"]])
         pending_views = [v for p in pending for v in p.get("image_views", [])]
         planner_input = planner_parts(current, pending, current_views)
-        plan = validate_plan(self.gateway.complete("planner", PLANNER, planner_input), current["user"],
-                             [a["id"] for a in current["user_images"]])
+        plan, planner_attempts = self._plan(current, planner_input)
         planning_seconds = time.perf_counter() - start
         graph = self.graph()
         match = self.matcher.match(plan, self.emb, self.settings)
@@ -241,7 +310,7 @@ class Retriever:
                 "retrieved_image_views": [image_view(graph["image"][a["id"]]) for a in retrieved_images],
                 "pending_turn_ids": [p["id"] for p in pending], "pending_image_views": pending_views,
                 "current_image_views": current_views, "planner_input": planner_input,
-                "planner_seconds": round(planning_seconds, 4),
+                "planner_seconds": round(planning_seconds, 4), "planner_attempts": planner_attempts,
                 "local_seconds": round(time.perf_counter() - start - planning_seconds, 4),
                 "faiss": {k: dict(v.stats) for k, v in
                           (("entities", self.entity_index), ("episodes", self.episode_index),

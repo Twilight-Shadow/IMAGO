@@ -88,7 +88,13 @@ class Gateway:
                 else:
                     raise ValueError("Unsupported multimodal part")
             content = encoded
-        request_key = stable_id("call_unbounded_v2", self.model, kind, system, prompt, signatures,
+        # This provider's Qwen 3.8 Flash JSON mode repeatedly turns planner
+        # string arrays into ID objects. Paired real-input probes pass with the
+        # same JSON prompt and ordinary decoding. Keep parsing/validation strict
+        # and isolate this transport change from previously cached responses.
+        prompt_json = json_output and kind == "planner" and self.model.lower() == "qwen3.8-flash"
+        request_key = stable_id("call_prompt_json_v1" if prompt_json else "call_unbounded_v2",
+                                self.model, kind, system, prompt, signatures,
                                 self.thinking, 0.0, json_output)
         cached = self.store.get("response", request_key)
         if cached:
@@ -98,7 +104,7 @@ class Gateway:
         payload = {"model": self.model, "messages": [{"role": "system", "content": system},
                    {"role": "user", "content": content}], "stream": False,
                    "temperature": 0.0}
-        if json_output:
+        if json_output and not prompt_json:
             payload["response_format"] = {"type": "json_object"}
         if self.model.lower().startswith("qwen"):
             payload["enable_thinking"] = self.thinking
@@ -125,7 +131,8 @@ class Gateway:
                                      "status": 200, "seconds": round(time.perf_counter() - start, 3),
                                      "usage": data.get("usage", {}), "finish_reason": finish,
                                      "image_transport": image_transport,
-                                     "enable_thinking": self.thinking, "attempt": attempt + 1})
+                                     "enable_thinking": self.thinking, "attempt": attempt + 1,
+                                     "response_format": payload.get("response_format", {"type": "text"})})
                 self.store.put("response", request_key, {"text": text, "kind": kind, "finish_reason": finish})
                 if not text or finish == "length":
                     raise ModelError("Empty or provider-truncated response; no local output cap was set.")

@@ -24,6 +24,7 @@ def main():
     parser.add_argument("--date", default=None)
     parser.add_argument("--persist", action="store_true", help="Append the generated answer as an actual interaction")
     parser.add_argument("--settings", type=Path)
+    parser.add_argument("--llm-config", type=Path, help="Pinned API configuration; defaults to ROOT/llm.json")
     args = parser.parse_args()
     root = args.root.resolve()
     output = args.output if args.output.is_absolute() else root / args.output
@@ -73,8 +74,9 @@ def main():
     store.set_meta("runtime", {**store.meta("runtime", {}), "gpu": gpu, "pid": os.getpid(),
                               "embedding": settings.text_embedding_model + " text + Long-CLIP-B visual",
                               "torch_version": torch.__version__, "visible_device_count": torch.cuda.device_count()})
-    gateway = Gateway(root / "llm.json", store, settings.enable_thinking)
-    text_encoder = TextEmbedding(root / "llm.json", store, settings.text_embedding_model, settings.text_embedding_dim)
+    api_config = args.llm_config.resolve() if args.llm_config else root / "llm.json"
+    gateway = Gateway(api_config, store, settings.enable_thinking)
+    text_encoder = TextEmbedding(api_config, store, settings.text_embedding_model, settings.text_embedding_dim)
     clip = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
     if args.command == "reindex":
         report = reindex(store, text_encoder, clip, settings, source)

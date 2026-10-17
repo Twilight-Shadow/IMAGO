@@ -8,7 +8,8 @@ def in_window(fact, window):
         return True
     lo, hi = window["start"], window["end"]
     if window.get("basis") == "observed":
-        return any(lo <= e["observed_date"] <= hi for e in fact["evidence"])
+        return any(date_bounds(e["observed_date"])[0] <= hi and date_bounds(e["observed_date"])[1] >= lo
+                   for e in fact["evidence"])
     valid = fact.get("valid_time") or {}
     if valid.get("date"):
         start, end = date_bounds(valid["date"])
