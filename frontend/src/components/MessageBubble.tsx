@@ -1,0 +1,112 @@
+"use client";
+
+import { useState } from "react";
+import { ChatMessage } from "@/lib/mock";
+import { ImageLightbox, type PreviewImage } from "./ImageLightbox";
+
+function AgentAvatar() {
+  return (
+    <span
+      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal"
+      aria-hidden
+    >
+      M
+    </span>
+  );
+}
+
+function UserAvatar() {
+  return (
+    <span
+      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#8B93A5] text-white"
+      aria-hidden
+    >
+      <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4">
+        <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.33 0-8 1.67-8 5v1h16v-1c0-3.33-4.67-5-8-5Z" />
+      </svg>
+    </span>
+  );
+}
+
+function EvidenceChips({
+  ids,
+  onHover,
+}: {
+  ids: string[];
+  onHover: (id: string | null) => void;
+}) {
+  return (
+    <span className="mt-2 inline-flex flex-wrap gap-1.5">
+      {ids.map((id) => (
+        <button
+          key={id}
+          type="button"
+          className="rounded-full border border-signal-deep/50 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal-deep transition-colors hover:bg-signal/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
+          onMouseEnter={() => onHover(id)}
+          onMouseLeave={() => onHover(null)}
+          onClick={() =>
+            document
+              .getElementById(`ev-${id}`)
+              ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+          }
+          title="Inspect evidence"
+        >
+          {id}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+export function MessageBubble({
+  message,
+  streamedText,
+  onHoverEvidence,
+}: {
+  message: ChatMessage;
+  streamedText?: string;
+  onHoverEvidence: (id: string | null) => void;
+}) {
+  const [preview, setPreview] = useState<PreviewImage | null>(null);
+  if (message.role === "user") {
+    return (
+      <div className="msg-enter flex flex-col items-end">
+        <div className="flex w-full min-w-0 items-end justify-end gap-2.5">
+          <div className="min-w-0 max-w-[76%]">
+            <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-ink-800 px-4 py-2.5 text-[14px] leading-relaxed text-[#EDF0F7] shadow-sm">
+              {!!message.images?.length && <div className={`grid gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
+                {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="overflow-hidden rounded-lg bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={image.src} alt={image.name} className="max-h-64 w-full min-w-32 max-w-sm object-contain" />
+                </button>)}
+              </div>}
+              {message.text}
+            </div>
+          </div>
+          <UserAvatar />
+        </div>
+        <div className="mt-1 pr-10 font-mono text-[10px] text-[#9A988C]">{message.time}</div>
+        {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
+      </div>
+    );
+  }
+
+  const text = message.streaming ? streamedText ?? "" : message.text;
+  return (
+    <div className="msg-enter flex flex-col items-start">
+      <div className="flex w-full min-w-0 items-start gap-2.5">
+        <AgentAvatar />
+        <div className="min-w-0 max-w-[76%]">
+          <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
+            {text}
+            {message.streaming && <span className="stream-caret" aria-hidden />}
+            {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
+              <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} />
+            )}
+          </div>
+        </div>
+      </div>
+      <div className="mt-1 pl-10 font-mono text-[10px] text-[#9A988C]">Mira · {message.time}</div>
+    </div>
+  );
+}

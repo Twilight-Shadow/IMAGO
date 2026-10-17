@@ -516,7 +516,7 @@ class Repository:
             if key not in graph[target_kind]:
                 raise ValueError("Record no longer exists")
             target = touch(target_kind, graph[target_kind][key])
-            allowed = {"entity": {"name", "aliases"}, "episode": {"description", "type", "members"},
+            allowed = {"entity": {"name", "aliases"}, "episode": {"description", "type", "members", "bindings"},
                        "fact": {"subject_id", "object_id", "predicate", "valid_time", "observed_dates"},
                        "image": {"caption"}, "crop": {"crop_id", "labels", "parent_id"}}[kind]
             if not patch or not set(patch) <= allowed:
@@ -538,12 +538,30 @@ class Repository:
                     texts[(kind, key)] = target["description"]
                 if "type" in patch:
                     target["type"] = text(patch["type"], "Episode type", 100)
+                if "members" in patch and "bindings" in patch:
+                    raise ValueError("Provide either members or bindings, not both")
                 if "members" in patch:
                     members = patch["members"]
                     if not isinstance(members, list) or not members or any(not isinstance(m, str) or m not in graph["entity"] for m in members):
                         raise ValueError("Choose at least one existing entity for the hyperedge")
                     old = {b["entity_id"]: b for b in target["bindings"]}
-                    target["bindings"] = [{**old.get(mid, {"role": "participant", "membership_source": "manual"}), "entity_id": mid} for mid in dict.fromkeys(members)]
+                    target["bindings"] = [{**old.get(mid, {"role": "participant"}), "entity_id": mid} for mid in dict.fromkeys(members)]
+                if "bindings" in patch:
+                    bindings = patch["bindings"]
+                    if not isinstance(bindings, list) or not bindings:
+                        raise ValueError("Choose at least one existing entity for the hyperedge")
+                    old = {b["entity_id"]: b for b in target["bindings"]}
+                    updated, seen = [], set()
+                    for binding in bindings:
+                        if not isinstance(binding, dict) or set(binding) != {"entity_id", "role"}:
+                            raise ValueError("Each member needs an entity_id and role")
+                        mid = binding["entity_id"]
+                        if not isinstance(mid, str) or mid not in graph["entity"] or mid in seen:
+                            raise ValueError("Hyperedge members must be distinct existing entities")
+                        seen.add(mid)
+                        updated.append({**old.get(mid, {}), "entity_id": mid,
+                                        "role": text(binding["role"], "Member role", 500)})
+                    target["bindings"] = updated
             elif kind == "fact":
                 if "observed_dates" in patch:
                     dates = patch["observed_dates"]

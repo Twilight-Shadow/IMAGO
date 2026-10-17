@@ -2,20 +2,102 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+html,
+body {
+  height: 100%;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+/* App root is dark so overscroll matches the sidebar */
+body {
+  background: #0b0e17;
+}
+
+/* Thin scrollbars */
+.scroll-dark::-webkit-scrollbar,
+.scroll-paper::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.scroll-dark::-webkit-scrollbar-thumb {
+  background: #2a3247;
+  border-radius: 4px;
+}
+.scroll-paper::-webkit-scrollbar-thumb {
+  background: #d8d5cb;
+  border-radius: 4px;
+}
+.scroll-dark::-webkit-scrollbar-track,
+.scroll-paper::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Message entry: subtle, user-triggered */
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
   }
 }
+.msg-enter {
+  animation: fadeUp 0.18s ease-out;
+}
 
-body {
-  color: var(--foreground);
-  background: var(--background);
-  font-family: Arial, Helvetica, sans-serif;
+/* Live pipeline step */
+@keyframes pulseDot {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+.step-live-dot {
+  animation: pulseDot 1.1s ease-in-out infinite;
+}
+
+/* Memory store hit flash */
+@keyframes flashRow {
+  0% {
+    background: rgba(232, 163, 61, 0.2);
+  }
+  100% {
+    background: transparent;
+  }
+}
+.flash-row {
+  animation: flashRow 0.9s ease-out;
+}
+
+/* Streaming caret */
+@keyframes caretBlink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0;
+  }
+}
+.stream-caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  background: #b97f2e;
+  margin-left: 2px;
+  vertical-align: -2px;
+  animation: caretBlink 0.8s step-end infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-enter,
+  .step-live-dot,
+  .flash-row,
+  .stream-caret {
+    animation: none;
+  }
 }

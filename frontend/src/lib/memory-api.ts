@@ -1,0 +1,41 @@
+export type MemoryJob = {
+  id: string; memory_id: string; action: "replay" | "ask"; status: "queued" | "running" | "completed" | "failed";
+  phase: string; completed: number; total: number; error?: string; revision?: number;
+  result?: { answer: string; trace: Record<string, unknown> };
+};
+export type SavedMemory = {
+  id: string; name: string; source: string; status: string; revision: number; scenario: string;
+  updated_at: string; counts: Record<string, number>; total_turns?: number; total_images?: number; pending?: number; job?: MemoryJob;
+};
+export type EntityRecord = { id: string; name: string; aliases: string[]; source_turn_ids: string[]; manual_revision?: { revision: number } };
+export type EpisodeRecord = { id: string; description: string; type: string; source_turn_ids: string[]; bindings: { entity_id: string; role: string }[]; manual_revision?: { revision: number } };
+export type FactRecord = { id: string; subject_id: string; object_id: string; relation_id: string; predicate: string; text: string; valid_time: { date?: string; start?: string | null; end?: string | null; precision?: string; resolution?: string } | null; evidence: { source_turn_id: string; source_quote?: string; observed_date?: string }[] };
+export type CropRecord = { id: string; parent_id: string; labels: string[]; box: number[] };
+export type ImageRecord = { id: string; root_id: string; caption: string; turn_id: string; crops: CropRecord[]; manual_revision?: { revision: number } };
+export type MemorySnapshot = {
+  memory: SavedMemory; revision: number;
+  graph: { entity: EntityRecord[]; episode: EpisodeRecord[]; fact: FactRecord[]; relation: { id: string; name: string }[]; image: ImageRecord[]; alignment: { id: string; entity_id: string; image_id: string; crop_id: string }[] };
+  turns: { id: string; date: string; session_id: string; summary: string }[];
+};
+export type RecordSelection = { kind: "entity" | "episode" | "fact" | "image" | "crop"; id: string; cropId?: string };
+
+export async function memoryGet<T>(op: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`/api/memory?${new URLSearchParams({ op, ...params })}`, { cache: "no-store", signal });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || "Memory request failed");
+  return result.data;
+}
+
+export async function memoryPost<T>(body: Record<string, unknown> | FormData): Promise<T> {
+  const form = body instanceof FormData;
+  const response = await fetch("/api/memory", { method: "POST", headers: form ? undefined : { "Content-Type": "application/json" }, body: form ? body : JSON.stringify(body) });
+  const result = await response.json();
+  if (!result.ok) throw new Error(result.error || "Memory operation failed");
+  return result.data;
+}
+
+export function memoryAsset(memoryId: string, imageId: string, cropId?: string) {
+  return `/api/memory?${new URLSearchParams({ op: "asset", memory_id: memoryId, image_id: imageId, ...(cropId ? { crop_id: cropId } : {}) })}`;
+}
+
+export const jobRunning = (job?: MemoryJob | null) => !!job && (job.status === "queued" || job.status === "running");

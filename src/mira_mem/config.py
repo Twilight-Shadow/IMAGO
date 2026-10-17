@@ -17,7 +17,7 @@ class Settings:
     parent_area_ratio: float = 1.10
     fact_k: int = 5
     visual_k: int = 5
-    match_k: int = 10
+    match_k: int = 5
     # Legacy settings accepted for existing stores; native exact HSGM ignores both.
     match_candidates: int | None = None
     match_node_budget: int | None = None
