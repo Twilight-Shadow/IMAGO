@@ -3,43 +3,38 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Sidebar } from "@/components/Sidebar";
 import { ChatArea } from "@/components/ChatArea";
-import { jobRunning, memoryGet, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
-import {
-  ChatMessage,
-  ChatImage,
-  DEMO_TURNS,
-  IDLE_PIPELINE,
-  INITIAL_MESSAGES,
-  INITIAL_PIPELINE,
-  LAYERS,
-  LAYER_ORDER,
-  LayerId,
-  MemoryLayer,
-  PipelineState,
-  StepState,
-  TurnScript,
-} from "@/lib/mock";
-
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+import { jobRunning, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
+import { pipelineFromJob } from "@/lib/pipeline";
+import { ChatMessage, ChatImage, LAYERS, LAYER_ORDER, MemoryLayer } from "@/lib/mock";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 }
 
-const PENDING: StepState = { status: "pending" };
-
 let uid = 100;
 const nextId = () => `m${uid++}`;
 
+/** The Reader writes "Answer: ..." and an optional "Explanation: ..." paragraph. */
+function explanation(raw?: string) {
+  const match = raw?.match(/Explanation:\s*([\s\S]*)$/i);
+  return match ? match[1].trim() : undefined;
+}
+
+function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessage {
+  const notes = buildNotes(evidence ?? null);
+  return { id: nextId(), role: "agent", time: nowTime(), text: job.result?.answer ?? "", detail: explanation(job.result?.reader_output),
+    evidenceIds: [...notes.factual, ...notes.background].map((note) => note.id) };
+}
+
 export default function Home() {
   const [method, setMethod] = useState("MIRA-MEM");
-  const [messages, setMessages] = useState<ChatMessage[]>(INITIAL_MESSAGES);
-  const [pipeline, setPipeline] = useState<PipelineState>(INITIAL_PIPELINE);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [askJob, setAskJob] = useState<MemoryJob | null>(null);
+  const [evidence, setEvidence] = useState<RetrievalEvidence | null>(null);
   const [layers] = useState<MemoryLayer[]>(LAYER_ORDER.map((id) => LAYERS[id]));
   const [hoveredEvidence, setHoveredEvidence] = useState<string | null>(null);
-  const [flashLayer, setFlashLayer] = useState<LayerId | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [streamedText, setStreamedText] = useState("");
+  const [sending, setSending] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [dirty, setDirty] = useState(false);
@@ -47,14 +42,33 @@ export default function Home() {
   const [selectingMemory, setSelectingMemory] = useState(false);
   const selectionVersion = useRef(0);
   const currentId = useRef<string | null>(null);
+  const awaited = useRef<string | null>(null);
+  const answered = useRef<string | null>(null);
   const chatImageUrls = useRef(new Set<string>());
   const releaseChatImages = useCallback(() => { chatImageUrls.current.forEach((url) => URL.revokeObjectURL(url)); chatImageUrls.current.clear(); }, []);
   useEffect(() => releaseChatImages, [releaseChatImages]);
+  const pipeline = pipelineFromJob(askJob);
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
     setHoveredEvidence(null);
   }, [dirty]);
+
+  /** Follow the console's QA job: evidence arrives after retrieval, the answer after the Reader. */
+  const receiveJob = useCallback((job: MemoryJob) => {
+    setSnapshot((old) => old && old.memory.id === job.memory_id ? { ...old, memory: { ...old.memory, job } } : old);
+    if (job.action !== "ask" || job.id !== awaited.current) return;
+    setAskJob(job);
+    if (job.result?.evidence) setEvidence(job.result.evidence);
+    // Show the answer as soon as the Reader returns; committing the exchange to memory continues after it.
+    if (job.result?.answer != null && answered.current !== job.id) {
+      answered.current = job.id;
+      setMessages((old) => [...old, answerMessage(job, job.result?.evidence)]);
+    }
+    if (jobRunning(job)) return;
+    awaited.current = null;
+    if (job.status === "failed") setMemoryError(job.error || "The question could not be answered.");
+  }, []);
 
   const selectMemory = useCallback(async (memory: SavedMemory | null) => {
     const version = ++selectionVersion.current;
@@ -65,8 +79,17 @@ export default function Home() {
       currentId.current = memory?.id ?? null;
       setSnapshot(loaded); setDirty(false); setMemoryError("");
       releaseChatImages();
-      setMessages(memory ? [] : INITIAL_MESSAGES); setPipeline(IDLE_PIPELINE);
+      // Show the memory's latest console exchange again after a reload.
+      const job = loaded?.memory.job;
+      const last = job?.action === "ask" ? job : null;
+      awaited.current = last && jobRunning(last) ? last.id : null;
+      answered.current = last?.result?.answer != null ? last.id : null;
+      setAskJob(last); setEvidence(last?.result?.evidence ?? null);
+      setMessages(last?.question != null ? [{ id: nextId(), role: "user", text: last.question, time: "",
+        images: [] }, ...(last.result?.answer != null ? [answerMessage(last, last.result?.evidence)] : [])] : []);
       if (memory) localStorage.setItem("mira-memory-id", memory.id); else localStorage.removeItem("mira-memory-id");
+      // Warm the resident model service so the first question does not wait for model loading.
+      if (memory) memoryGet("service").catch(() => {});
     } finally { if (version === selectionVersion.current) setSelectingMemory(false); }
   }, [releaseChatImages]);
   const refreshMemory = useCallback(async () => {
@@ -74,9 +97,6 @@ export default function Home() {
     if (!id) return;
     const loaded = await memoryGet<MemorySnapshot>("graph", { memory_id: id });
     if (currentId.current === id) setSnapshot(loaded);
-  }, []);
-  const receiveJob = useCallback((job: MemoryJob) => {
-    setSnapshot((old) => old && old.memory.id === job.memory_id ? { ...old, memory: { ...old.memory, job } } : old);
   }, []);
   useEffect(() => {
     const saved = localStorage.getItem("mira-memory-id");
@@ -87,6 +107,24 @@ export default function Home() {
   }, [selectMemory]);
   const jobId = snapshot?.memory.job?.id;
   const working = jobRunning(snapshot?.memory.job);
+  // Closed topic caches are committed in the background; the conversation stays usable meanwhile.
+  const updating = !working && !!snapshot?.memory.update?.active;
+  useEffect(() => {
+    if (!updating || !currentId.current) return;
+    const memoryId = currentId.current;
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      try {
+        const info = await memoryGet<SavedMemory>("info", { memory_id: memoryId });
+        if (stopped || currentId.current !== memoryId) return;
+        if (!info.update?.active) { await refreshMemory(); return; }
+      } catch { /* retry */ }
+      if (!stopped) timer = setTimeout(poll, 2500);
+    }
+    timer = setTimeout(poll, 2500);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [updating, refreshMemory]);
   useEffect(() => {
     if (!working || !currentId.current) return;
     const memoryId = currentId.current;
@@ -98,118 +136,48 @@ export default function Home() {
         if (stopped || currentId.current !== memoryId) return;
         receiveJob(job);
         if (!jobRunning(job)) {
-          if (job.error) setMemoryError(job.error);
+          if (job.error && job.action !== "ask") setMemoryError(job.error);
           await refreshMemory();
           return;
         }
       } catch (e) { if (!stopped) setMemoryError(e instanceof Error ? e.message : "Could not refresh progress. Retrying…"); }
-      if (!stopped) timer = setTimeout(poll, 2000);
+      if (!stopped) timer = setTimeout(poll, 1500);
     }
     poll();
     return () => { stopped = true; clearTimeout(timer); };
   }, [jobId, working, receiveJob, refreshMemory]);
 
-  const turnRef = useRef(0);
-  const reducedMotionRef = useRef(false);
-  useEffect(() => {
-    reducedMotionRef.current = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  }, []);
-
-  /** Patch one pipeline step to the given state */
-  const setStep = useCallback((key: keyof PipelineState, patch: Partial<StepState>) => {
-    setPipeline((prev) => ({ ...prev, [key]: { ...prev[key], ...patch } }));
-  }, []);
-
-  const runStep = useCallback(
-    async (key: keyof PipelineState, ms: number, detail: string, reduced: boolean) => {
-      setStep(key, { status: "active", detail, ms: undefined });
-      if (!reduced) await sleep(Math.round(ms * 0.55));
-      setStep(key, { status: "done", ms, detail });
-    },
-    [setStep]
-  );
-
   const handleSend = useCallback(
     async (text: string, images: ChatImage[]) => {
-      if (busy || working || dirty) { images.forEach((image) => URL.revokeObjectURL(image.src)); return; }
+      if (sending || working || dirty) { images.forEach((image) => URL.revokeObjectURL(image.src)); return; }
+      const memory = snapshot?.memory;
+      if (!memory) {
+        images.forEach((image) => URL.revokeObjectURL(image.src));
+        setMemoryError("Open a memory under Import before asking a question.");
+        return;
+      }
       images.forEach((image) => chatImageUrls.current.add(image.src));
-      setBusy(true);
-      const reduced = reducedMotionRef.current;
-      const turn: TurnScript = DEMO_TURNS[turnRef.current % DEMO_TURNS.length];
-      const reply = images.length ? "Your image is attached. Open Evidence to explore the example conversation notes and TKG communities." : turn.reply;
-      turnRef.current += 1;
-
       setMessages((prev) => [...prev, { id: nextId(), role: "user", text, images, time: nowTime() }]);
-      setPipeline({
-        routing: PENDING,
-        factual: PENDING,
-        background: PENDING,
-        organize: PENDING,
-        generate: PENDING,
-        update: PENDING,
-      });
-
-      // 1. Query routing
-      await runStep("routing", turn.routing.ms, turn.routing.detail, reduced);
-
-      // 2. Retrieval branches (at least one runs)
-      if (turn.factual.run) {
-        setFlashLayer("tkg");
-        await runStep("factual", turn.factual.ms, turn.factual.detail, reduced);
-      } else {
-        setStep("factual", { status: "skipped" });
-      }
-
-      if (turn.background.run) {
-        setFlashLayer("tkg");
-        await runStep("background", turn.background.ms, turn.background.detail, reduced);
-      } else {
-        setStep("background", { status: "skipped" });
-      }
-      setFlashLayer(null);
-
-      // 3. Evidence organization -> answer generation
-      await runStep("organize", turn.organize.ms, turn.organize.detail, reduced);
-      await runStep("generate", turn.generate.ms, turn.generate.detail, reduced);
-
-      // 4. Streamed reply
-      const agentMsg: ChatMessage = {
-        id: nextId(),
-        role: "agent",
-        text: reply,
-        time: nowTime(),
-        evidenceIds: turn.chips,
-        streaming: true,
-      };
-      setMessages((prev) => [...prev, agentMsg]);
-
-      if (reduced) {
-        setMessages((prev) => prev.map((m) => (m.id === agentMsg.id ? { ...m, streaming: false } : m)));
-      } else {
-        let i = 0;
-        while (i < reply.length) {
-          i = Math.min(reply.length, i + 2);
-          setStreamedText(reply.slice(0, i));
-          await sleep(24);
-        }
-        setMessages((prev) => prev.map((m) => (m.id === agentMsg.id ? { ...m, streaming: false } : m)));
-        setStreamedText("");
-      }
-
-      // End the preview without changing memory or its displayed statistics.
-      await runStep("update", turn.update.ms, turn.update.detail, reduced);
-      setFlashLayer(null);
-
-      setBusy(false);
+      setMemoryError(""); setEvidence(null); setHoveredEvidence(null); setSending(true);
+      try {
+        const form = new FormData();
+        form.set("op", "ask"); form.set("memory_id", memory.id); form.set("question", text);
+        form.set("date", new Date().toLocaleDateString("en-CA"));
+        images.forEach((image) => image.file && form.append("images", image.file, image.name));
+        const job = await memoryPost<MemoryJob>(form);
+        awaited.current = job.id;
+        receiveJob(job);
+      } catch (e) { setMemoryError(e instanceof Error ? e.message : "Could not send the question"); }
+      finally { setSending(false); }
     },
-    [busy, working, dirty, runStep, setStep]
+    [sending, working, dirty, snapshot?.memory, receiveJob]
   );
 
   /** Clear the conversation; memory layers persist */
   const handleClear = useCallback(() => {
     setMessages([]);
     releaseChatImages();
-    setPipeline(IDLE_PIPELINE);
+    setAskJob(null); setEvidence(null);
   }, [releaseChatImages]);
 
   return (
@@ -223,7 +191,7 @@ export default function Home() {
           pipeline={pipeline}
           hoveredEvidence={hoveredEvidence}
           onHoverEvidence={setHoveredEvidence}
-          flashLayer={flashLayer}
+          flashLayer={null} evidence={evidence}
           snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
         />
       </div>
@@ -243,7 +211,7 @@ export default function Home() {
               pipeline={pipeline}
               hoveredEvidence={hoveredEvidence}
               onHoverEvidence={setHoveredEvidence}
-              flashLayer={flashLayer}
+              flashLayer={null} evidence={evidence}
               snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
             />
           </div>
@@ -254,10 +222,11 @@ export default function Home() {
       <ChatArea
         key={snapshot?.memory.id ?? 'sample'}
         messages={messages}
-        streamedText={streamedText}
-        busy={busy || working || dirty}
+        streamedText=""
+        busy={sending || working || dirty}
         memoryName={snapshot?.memory.name}
-        statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : undefined}
+        statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
+        updating={updating}
         error={memoryError}
         onHoverEvidence={setHoveredEvidence}
         onSend={handleSend}

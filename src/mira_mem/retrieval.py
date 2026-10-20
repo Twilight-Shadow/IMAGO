@@ -6,7 +6,7 @@ import time
 from datetime import date
 import numpy as np
 from .prompts import PLANNER
-from .context import planner_parts, provenance_context, message_text
+from .context import planner_parts, provenance_context, message_text, echo_context
 from .matching import NativeMatcher
 from .ppr import query_guided_ppr
 from .util import normalize, stable_id
@@ -153,8 +153,11 @@ def validate_plan(raw, question, image_ids=()):
 
 
 class Retriever:
-    def __init__(self, store, gateway, emb, images, settings):
+    def __init__(self, store, gateway, emb, images, settings, echo=None):
         self.store, self.gateway, self.emb, self.images, self.settings = store, gateway, emb, images, settings
+        if settings.echo_enabled and echo is None:
+            raise ValueError("echo_enabled requires a trained ECHO model (echo.runtime.EchoBackground).")
+        self.echo = echo
         self._reset_indexes()
 
     def _reset_indexes(self):
@@ -243,7 +246,12 @@ class Retriever:
                 continue
             return plan, attempt + 1
 
-    def retrieve(self, current, pending):
+    def retrieve(self, current, pending, answering=False):
+        """Fact branch (HSGM -> QGPP facts, visual recall) and/or ECHO background, by planner route.
+
+        ECHO runs only when answering with echo_enabled; construction always executes the fact branch.
+        Without matched query vertices ECHO cannot seed, and the fact branch is executed instead.
+        """
         start = time.perf_counter()
         current_views = self.images.visible([a["id"] for a in current["user_images"]])
         pending_views = [v for p in pending for v in p.get("image_views", [])]
@@ -252,44 +260,53 @@ class Retriever:
         planning_seconds = time.perf_counter() - start
         graph = self.graph()
         match = self.matcher.match(plan, self.emb, self.settings)
-        query_vec = self.emb.text([plan["query"]])[0]
-        if not match["terminals"] and graph["entity"]:
-            hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), 3)
-            candidates = {}
-            for row in hits:
-                for key, score in row:
-                    candidates[key] = max(score, candidates.get(key, -1))
-            top = sorted(candidates, key=lambda k: (-candidates[k], k))[:3]
-            weights = np.exp((np.asarray([candidates[k] for k in top]) - max(candidates.values())) / .1)
-            weights /= weights.sum()
-            match["terminals"] = dict(zip(top, map(float, weights)))
-            match["source"] = "entity_similarity_fallback"
-        ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
-                               self.settings, plan["time_window"])
+        echo = None
+        if answering and self.settings.echo_enabled and plan["route"] in ("context", "both"):
+            echo = self.echo.search(self.store, graph, match, current)
+        route = plan["route"] if echo and echo["status"] == "ok" else "fact"
         provenance = {}
         def cite(tid, reason):
             provenance.setdefault(tid, [])
             if reason not in provenance[tid]:
                 provenance[tid].append(reason)
-        for fact in ppr["facts"]:
-            for ev in fact["evidence"]:
-                cite(ev["source_turn_id"], {"kind": "fact", "id": fact["id"]})
+        facts, ppr = [], {"iterations": 0, "mass": 0.0}
+        visual_hits, visual_trace = [], {"items": [], "skipped": "context route: ECHO background only"}
+        selected_images = set()
+        if route != "context":
+            query_vec = self.emb.text([plan["query"]])[0]
+            if not match["terminals"] and graph["entity"]:
+                hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), 3)
+                candidates = {}
+                for row in hits:
+                    for key, score in row:
+                        candidates[key] = max(score, candidates.get(key, -1))
+                top = sorted(candidates, key=lambda k: (-candidates[k], k))[:3]
+                weights = np.exp((np.asarray([candidates[k] for k in top]) - max(candidates.values())) / .1)
+                weights /= weights.sum()
+                match["terminals"] = dict(zip(top, map(float, weights)))
+                match["source"] = "entity_similarity_fallback"
+            ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
+                                   self.settings, plan["time_window"])
+            facts = ppr["facts"]
+            for fact in facts:
+                for ev in fact["evidence"]:
+                    cite(ev["source_turn_id"], {"kind": "fact", "id": fact["id"]})
 
-        visual_hits, visual_trace = retrieve_visual(self, plan, current, graph)
-        selected_images = {h["image_id"] for h in visual_hits}
-        fact_entities = {f[k] for f in ppr["facts"] for k in ("subject_id", "object_id")}
-        named = {eid for eid, e in graph["entity"].items()
-                 if any(re.search(r"(?<!\w)" + re.escape(normalize(n)) + r"(?!\w)", normalize(current["user"]))
-                        for n in [e["name"]] + e.get("aliases", []))}
-        # Graph-linked originals are added, never discarded by a context/image budget.
-        for link in graph["alignment"].values():
-            if link["entity_id"] in fact_entities | named:
-                selected_images.add(link["image_id"])
-                for did in link["evidence"]:
-                    ev = graph["decision"][did]["mention"]["evidence"]
-                    cite(ev["source_turn_id"], {"kind": "image_alignment", "id": link["id"]})
-        for iid in selected_images:
-            cite(graph["image"][iid]["turn_id"], {"kind": "image", "id": iid})
+            visual_hits, visual_trace = retrieve_visual(self, plan, current, graph)
+            selected_images = {h["image_id"] for h in visual_hits}
+            fact_entities = {f[k] for f in facts for k in ("subject_id", "object_id")}
+            named = {eid for eid, e in graph["entity"].items()
+                     if any(re.search(r"(?<!\w)" + re.escape(normalize(n)) + r"(?!\w)", normalize(current["user"]))
+                            for n in [e["name"]] + e.get("aliases", []))}
+            # Graph-linked originals are added, never discarded by a context/image budget.
+            for link in graph["alignment"].values():
+                if link["entity_id"] in fact_entities | named:
+                    selected_images.add(link["image_id"])
+                    for did in link["evidence"]:
+                        ev = graph["decision"][did]["mention"]["evidence"]
+                        cite(ev["source_turn_id"], {"kind": "image_alignment", "id": link["id"]})
+            for iid in selected_images:
+                cite(graph["image"][iid]["turn_id"], {"kind": "image", "id": iid})
         # Retrieve only evidence turns from facts/images. Episodes seed QGPP but
         # never inject their own generated descriptions or extra turns into QA.
         background, expanded_provenance = provenance_context(self.store, provenance, current, graph)
@@ -297,23 +314,30 @@ class Retriever:
         selected_images = {iid for iid in selected_images if graph["image"][iid]["turn_id"] in available_turns}
         retrieved_images = [{k: graph["image"][iid][k] for k in ("id", "key", "path", "turn_id", "role")}
                             for iid in sorted(selected_images)]
-        return {"id": current["id"], "query": current["user"], "plan": plan,
-                "speakers": dict(current.get("speakers", {})),
-                "requested_route": plan["route"], "executed_route": "fact", "echo_called": False,
-                "revision": self.store.revision, "match": match,
-                "facts": [{k: v for k, v in f.items() if k != "vector"} for f in ppr["facts"]],
-                "ppr_iterations": ppr["iterations"], "ppr_mass": ppr["mass"],
-                "background": background, "visual_hits": visual_hits, "provenance": provenance,
-                "expanded_provenance": expanded_provenance, "visual_retrieval": visual_trace,
-                "retrieval_version": RETRIEVAL_VERSION,
-                "retrieved_images": retrieved_images,
-                "retrieved_image_views": [image_view(graph["image"][a["id"]]) for a in retrieved_images],
-                "pending_turn_ids": [p["id"] for p in pending], "pending_image_views": pending_views,
-                "current_image_views": current_views, "planner_input": planner_input,
-                "planner_seconds": round(planning_seconds, 4), "planner_attempts": planner_attempts,
-                "local_seconds": round(time.perf_counter() - start - planning_seconds, 4),
-                "faiss": {k: dict(v.stats) for k, v in
-                          (("entities", self.entity_index), ("episodes", self.episode_index),
-                           ("visual", self.visual_index), ("sending_context", self.sending_index))},
-                "seconds": round(time.perf_counter() - start, 3)}
+        if echo and echo["status"] == "ok":
+            # Community nodes reach the Reader only as the original turns they stand for.
+            echo["background"], echo["images"] = echo_context(
+                self.store, [t["turn_id"] for t in echo["turns"]], current, graph)
+        trace = {"id": current["id"], "query": current["user"], "plan": plan,
+                 "speakers": dict(current.get("speakers", {})),
+                 "requested_route": plan["route"], "executed_route": route, "echo_called": route != "fact",
+                 "revision": self.store.revision, "match": match,
+                 "facts": [{k: v for k, v in f.items() if k != "vector"} for f in facts],
+                 "ppr_iterations": ppr["iterations"], "ppr_mass": ppr["mass"],
+                 "background": background, "visual_hits": visual_hits, "provenance": provenance,
+                 "expanded_provenance": expanded_provenance, "visual_retrieval": visual_trace,
+                 "retrieval_version": RETRIEVAL_VERSION,
+                 "retrieved_images": retrieved_images,
+                 "retrieved_image_views": [image_view(graph["image"][a["id"]]) for a in retrieved_images],
+                 "pending_turn_ids": [p["id"] for p in pending], "pending_image_views": pending_views,
+                 "current_image_views": current_views, "planner_input": planner_input,
+                 "planner_seconds": round(planning_seconds, 4), "planner_attempts": planner_attempts,
+                 "local_seconds": round(time.perf_counter() - start - planning_seconds, 4),
+                 "faiss": {k: dict(v.stats) for k, v in
+                           (("entities", self.entity_index), ("episodes", self.episode_index),
+                            ("visual", self.visual_index), ("sending_context", self.sending_index))},
+                 "seconds": round(time.perf_counter() - start, 3)}
+        if echo is not None:
+            trace["echo"] = echo
+        return trace
 

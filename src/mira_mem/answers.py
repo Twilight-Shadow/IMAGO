@@ -2,6 +2,7 @@
 import re
 
 ANSWER_PROTOCOL = "answer-line-v1"
+CHAT_PROTOCOL = "conversation-v1"           # the whole reply is the answer (CHAT_READER)
 
 
 def parse_answer(raw):

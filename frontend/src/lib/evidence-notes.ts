@@ -1,51 +1,59 @@
-export type EvidenceImage = { id: string; caption: string; src?: string };
-export type ProvenanceTurn = {
-  id: string; sessionId: string; sessionTitle: string; ordinal: number;
-  timestamp: string; topic: string; user: string; assistant: string; images: EvidenceImage[];
+/** Evidence of one answered question, as returned by the memory backend's QA job. */
+export type EvidenceImage = { id: string; role: string; stored: boolean; caption: string };
+export type EvidenceTurn = {
+  id: string; date: string; session_id: string | null; ordinal: number;
+  messages: { role: string; speaker: string; text: string }[];
+  images: EvidenceImage[]; reasons?: { kind: string; id?: string }[];
 };
-export type TextHit = { id: string; score: number; turnIds: string[] };
-export type ImageHit = { imageId: string; score: number; turnIds: string[] };
-export type EvidenceTurn = ProvenanceTurn & { textRanks: number[]; imageRanks: number[] };
-export type FactualNote = { id: string; title: string; sessionId: string; sessionTitle: string; turns: EvidenceTurn[] };
-export type FactualEvidence = { notes: FactualNote[]; imageRanks: Map<string, number>; textHitCount: number; imageHitCount: number; sourceCount: number; turnCount: number };
-export type CommunityNode = { id: string; label: string; crop?: { src: string; caption: string; imageId: string } };
-export type CommunityEdge = { subject: string; object: string; relation: string; observed: string; start: string; end?: string };
-export type CommunityNote = { id: string; title: string; summary: string; start: string; end: string; nodes: CommunityNode[]; edges: CommunityEdge[] };
-
-/** Expand retrieved provenance once, deduplicate, then group contiguous turns.
- * Neighbor lookup is session-local; expansion never recursively adds context.
- */
-export function buildFactualEvidence(turns: ProvenanceTurn[], textHits: TextHit[], imageHits: ImageHit[], limit = 5): FactualEvidence {
-  const texts = textHits.slice(0, limit), images = imageHits.slice(0, limit);
-  const byId = new Map(turns.map((t) => [t.id, t]));
-  const sessions = new Map<string, ProvenanceTurn[]>();
-  for (const turn of turns) sessions.set(turn.sessionId, [...(sessions.get(turn.sessionId) ?? []), turn]);
-  for (const session of sessions.values()) session.sort((a, b) => a.ordinal - b.ordinal);
-  const sourceIds = new Set([...texts, ...images].flatMap((hit) => hit.turnIds).filter((id) => byId.has(id)));
-  const selected = new Set(sourceIds);
-  for (const session of sessions.values()) for (let index = 0; index < session.length; index++) {
-    if (!sourceIds.has(session[index].id)) continue;
-    if (index > 0) selected.add(session[index - 1].id);
-    if (index + 1 < session.length) selected.add(session[index + 1].id);
-  }
-  const groups: EvidenceTurn[][] = [];
-  for (const session of sessions.values()) {
-    let current: EvidenceTurn[] = [];
-    for (const turn of session) {
-      if (!selected.has(turn.id)) { current = []; continue; }
-      if (!current.length || current[current.length - 1].ordinal + 1 !== turn.ordinal) { current = []; groups.push(current); }
-      current.push({ ...turn,
-        textRanks: texts.flatMap((hit, i) => hit.turnIds.includes(turn.id) ? [i + 1] : []),
-        imageRanks: images.flatMap((hit, i) => hit.turnIds.includes(turn.id) ? [i + 1] : []),
-      });
-    }
-  }
-  groups.sort((a, b) => a[0].timestamp.localeCompare(b[0].timestamp) || a[0].sessionId.localeCompare(b[0].sessionId));
-  return {
-    notes: groups.map((group, index) => ({ id: `F${index + 1}`, title: (group.find((t) => t.textRanks.length || t.imageRanks.length) ?? group[0]).topic, sessionId: group[0].sessionId, sessionTitle: group[0].sessionTitle, turns: group })),
-    imageRanks: new Map(images.map((hit, i) => [hit.imageId, i + 1])), textHitCount: texts.length,
-    imageHitCount: images.length, sourceCount: sourceIds.size, turnCount: selected.size,
+export type CommunityNode = { kind: "entity" | "episode" | "segment"; id: string; name: string; score: number };
+export type CommunityEdge = { id: string; subject: string; object: string; relation: string; text: string; observed: string; valid_time: { start?: string | null; end?: string | null; date?: string } | null };
+export type RetrievalEvidence = {
+  requested_route: "fact" | "context" | "both"; executed_route: "fact" | "context" | "both"; echo_called: boolean;
+  /** The planner's judgement of what the answer needs from memory, which decides the route */
+  need?: string;
+  timing: { planner: number; retrieval: number; echo?: number | null; total: number; reader?: number };
+  factual: {
+    turns: EvidenceTurn[]; facts: { id: string; text: string; turn_ids: string[] }[];
+    images: { image_id: string; turn_id: string | null; score: number }[]; retrieved_images: string[];
   };
+  background: null | {
+    status: "ok" | "no_seeds" | "empty_memory"; model?: string; seconds?: number;
+    seeds?: { id: string; name: string; kind: string }[]; visual_seeds?: { id: string; name: string; kind: string }[];
+    nodes?: CommunityNode[]; turns?: number;
+    edges?: CommunityEdge[]; crops?: Record<string, { image_id: string; crop_id: string }[]>;
+  };
+};
+
+export type NoteTurn = EvidenceTurn & { factRanks: number[]; imageRanks: number[] };
+export type FactualNote = { id: string; sessionId: string; turns: NoteTurn[] };
+export type CommunityNote = { id: string; seeds: Set<string>; entities: CommunityNode[] };
+export type EvidenceNotes = { factual: FactualNote[]; background: CommunityNote[] };
+
+const order = (a: EvidenceTurn, b: EvidenceTurn) => a.date.localeCompare(b.date) || (a.session_id ?? "").localeCompare(b.session_id ?? "") || a.ordinal - b.ordinal;
+
+/** Factual notes: retrieved provenance turns (already expanded by one neighbour) grouped into
+ *  consecutive turns of one session. Background: the one ECHO community of the question. */
+export function buildNotes(evidence: RetrievalEvidence | null): EvidenceNotes {
+  if (!evidence) return { factual: [], background: [] };
+  const { facts, images } = evidence.factual;
+  const turns = [...evidence.factual.turns].sort(order);
+  const factual: FactualNote[] = [];
+  let group: NoteTurn[] = [];
+  for (const turn of turns) {
+    const last = group[group.length - 1];
+    if (!last || last.session_id !== turn.session_id || last.ordinal + 1 !== turn.ordinal) {
+      group = [];
+      factual.push({ id: `F${factual.length + 1}`, sessionId: turn.session_id ?? "unknown session", turns: group });
+    }
+    group.push({ ...turn,
+      factRanks: facts.flatMap((fact, i) => fact.turn_ids.includes(turn.id) ? [i + 1] : []),
+      imageRanks: images.flatMap((hit, i) => hit.turn_id === turn.id ? [i + 1] : []) });
+  }
+  const bg = evidence.background;
+  const entities = (bg?.nodes ?? []).filter((node) => node.kind === "entity");
+  const background = bg?.status === "ok" && entities.length
+    ? [{ id: "B1", seeds: new Set((bg.seeds ?? []).map((seed) => seed.id)), entities }] : [];
+  return { factual, background };
 }
 
 export function noteDate(timestamp: string) {

@@ -40,9 +40,12 @@ def audit_store(store):
         for previous in previous_rows:
             if previous["id"] not in turns or turns[previous["id"]]["ordinal"] >= current["ordinal"]:
                 errors.append({"kind": "future_pending", "turn": current["id"]})
-        for snippet in trace["background"]:
+        echo = trace.get("echo") or {}
+        for snippet in trace["background"] + echo.get("background", []):
             if snippet["turn_id"] not in turns or turns[snippet["turn_id"]]["ordinal"] >= current["ordinal"]:
                 errors.append({"kind": "future_background", "turn": current["id"]})
+            if snippet["turn_id"] not in turns:
+                continue
             for m in snippet["messages"]:
                 original = turns[snippet["turn_id"]][m["role"]]
                 lo, hi = m["span"]
@@ -51,8 +54,14 @@ def audit_store(store):
         for pid in trace["pending_turn_ids"]:
             if turns[pid]["user"] not in trace["qa_context"] or turns[pid]["assistant"] not in trace["qa_context"]:
                 errors.append({"kind": "missing_pending_qa", "turn": current["id"], "pending": pid})
-        if trace["executed_route"] != "fact" or trace["echo_called"]:
-            errors.append({"kind": "echo_executed", "turn": current["id"]})
+        # Only an answered turn with echo_enabled may execute ECHO, and only for the route it requested;
+        # without seeds ECHO falls back to the fact branch.
+        executed = trace["executed_route"]
+        if trace["echo_called"] != (executed != "fact") or (
+                executed != "fact" and (executed != trace["requested_route"] or echo.get("status") != "ok")):
+            errors.append({"kind": "route_execution", "turn": current["id"]})
+        if executed == "context" and (trace["facts"] or trace["visual_hits"]):
+            errors.append({"kind": "context_route_fact_evidence", "turn": current["id"]})
     evidence_count = 0
     for fact in graph["fact"].values():
         if fact["subject_id"] not in graph["entity"] or fact["object_id"] not in graph["entity"]:

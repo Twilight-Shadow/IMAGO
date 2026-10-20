@@ -1,5 +1,6 @@
 """Schema and provenance checks. Invalid claims are recorded and never accepted as facts."""
 import copy
+from collections import Counter
 from .semantics import semantic_key, supported_assertion
 from datetime import date
 from .dataset import evidence_message
@@ -66,6 +67,18 @@ def validate_named_extraction(raw, turns, allowed, quote_sources=None, historica
                         if isinstance(bindings, list) else bindings,
         })
     return validate_extraction(adapted, turns, allowed, quote_sources, historical_graph)
+
+
+def missing_endpoint(row):
+    """True when a fact record has no usable subject or object name (null, empty or not an object)."""
+    if not isinstance(row, dict):
+        return False
+    for key in ("subject", "object"):
+        value = row.get(key, row.get(key + "_id"))
+        name = value.get("name") if isinstance(value, dict) else value
+        if not isinstance(name, str) or not name.strip():
+            return True
+    return False
 
 
 def validate_extraction(raw, turns, allowed, quote_sources=None, historical_graph=None):
@@ -370,7 +383,20 @@ def validate_extraction(raw, turns, allowed, quote_sources=None, historical_grap
     declared_entities = [row for row in raw["entities"] if isinstance(row, dict) and row.get("id") not in inline_entities]
     if declared_entities and not validated_entities:
         raise ValueError("All emitted entities failed validation; refusing an empty graph commit")
-    if any(issue["kind"] == "fact" for issue in issues) and not result["facts"]:
-        raise ValueError("All emitted facts failed validation; refusing an empty graph commit")
+    fact_issues = [issue for issue in issues if issue["kind"] == "fact"]
+    if fact_issues and not result["facts"]:
+        # The reasons go into the retry prompt; without them the model repeats the same output.
+        # No rejected record is quoted: showing it made the model copy the invalid pattern (probe 2026-10-19).
+        reasons = Counter(issue["reason"] for issue in fact_issues)
+        hint = ""
+        if all(missing_endpoint(issue["record"]) for issue in fact_issues):
+            # Seen on reflective/advice-only caches: whole sentences in the predicate, object left null.
+            hint = (" Every rejected fact lacks a named subject or object. Write each statement as a short "
+                    "predicate linking two named endpoints taken from the text, e.g. "
+                    "{\"subject\":\"Nora\",\"predicate\":\"might repair\",\"object\":\"Nora's bicycle\"}; "
+                    "never put a whole sentence in the predicate and leave the object null.")
+        raise ValueError("All emitted facts failed validation; refusing an empty graph commit. Fact errors: "
+                         + "; ".join(f"{reason} ({count})" for reason, count in reasons.most_common(3))
+                         + "." + hint)
     return result
 

@@ -2,12 +2,14 @@ import argparse
 import fcntl
 import json
 import os
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from .config import Settings, select_gpu
 from .dataset import load_scenario
 from .store import Store
 from .util import write_json, stable_id
+from echo import DEFAULT_MODEL as ECHO_MODEL
 
 
 def main():
@@ -17,7 +19,7 @@ def main():
     parser.add_argument("--scenario", default="Dog_Behavior_Research_Academic_Life")
     parser.add_argument("--output", type=Path, default=Path("runs/dog_split_v1"))
     parser.add_argument("--source-run", type=Path, help="Existing memory to reindex into a fresh output")
-    parser.add_argument("--gpu", type=int, default=4, choices=[3, 4])
+    parser.add_argument("--gpu", type=int, help="physical GPU index; default: the most idle GPU")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--no-final-flush", action="store_true")
     parser.add_argument("--question")
@@ -25,6 +27,10 @@ def main():
     parser.add_argument("--persist", action="store_true", help="Append the generated answer as an actual interaction")
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--llm-config", type=Path, help="Pinned API configuration; defaults to ROOT/llm.json")
+    parser.add_argument("--no-echo", action="store_true",
+                        help="Answer planner routes context/both from the fact branch only (ECHO is on by default; "
+                             "construction never uses it)")
+    parser.add_argument("--echo-model", type=Path, help="ECHO checkpoint directory; defaults to ROOT/" + ECHO_MODEL)
     args = parser.parse_args()
     root = args.root.resolve()
     output = args.output if args.output.is_absolute() else root / args.output
@@ -52,9 +58,11 @@ def main():
     values = json.loads(args.settings.read_text()) if args.settings else (
         {} if args.command == "reindex" else previous_settings or {})
     settings = Settings(**values)
-    if args.command != "reindex" and previous_settings and previous_settings != settings.to_dict() and store.all("turn"):
+    if (args.command != "reindex" and previous_settings and store.all("turn")
+            and Settings(**previous_settings).construction() != settings.construction()):
         raise SystemExit("Settings changed for an existing memory; use a separate output directory.")
     store.set_meta("settings", settings.to_dict())
+    settings = replace(settings, echo_enabled=not args.no_echo)
     gpu = select_gpu(args.gpu)
     from .llm import Gateway
     from .embedding import LongCLIP
@@ -91,7 +99,13 @@ def main():
     # Reconcile graph descriptors after any interruption following atomic publish.
     for descriptor in store.all("image"):
         store.put("image_cache", descriptor["id"], descriptor)
-    retriever = Retriever(store, gateway, emb, images, settings)
+    echo = None
+    if settings.echo_enabled:
+        from echo.runtime import EchoBackground
+        echo_model = args.echo_model or Path(ECHO_MODEL)
+        echo = EchoBackground(echo_model if echo_model.is_absolute() else root / echo_model, clip)
+        store.set_meta("runtime", {**store.meta("runtime", {}), "echo_model": echo.version})
+    retriever = Retriever(store, gateway, emb, images, settings, echo)
     memory = MemorySystem(store, gateway, emb, images, retriever, settings)
     try:
         if args.command in ("replay", "benchmark"):
@@ -119,7 +133,7 @@ def main():
             day = date.fromisoformat(args.date).isoformat() if args.date else date.today().isoformat()
             identifier = stable_id("query_v2", args.question, store.revision, day, len(previous),
                                    MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, speakers,
-                                   settings.to_dict(), READER, PLANNER)
+                                   settings.to_dict(), READER, PLANNER, *([echo.version] if echo else []))
             current = {"id": identifier, "key": f"{args.scenario}::{identifier}", "scenario": args.scenario,
                        "session_id": "application", "date": day, "date_precision": "day",
                        "user": args.question, "user_images": [], "source_file": None,

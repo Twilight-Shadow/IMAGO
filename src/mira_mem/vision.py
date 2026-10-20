@@ -175,10 +175,7 @@ class ImageManager:
             if old["content_sha256"] != signature or old["key"] != attachment["key"]:
                 raise ValueError("An image ID must not change pixels or namespace")
             return old
-        description = self.gateway.complete("image_description", IMAGE_DESCRIBER,
-                                             "Describe this new image.", image_path=attachment["path"])
-        if not isinstance(description.get("caption"), str) or not isinstance(description.get("concepts"), list):
-            raise ValueError("Invalid image description response")
+        description = self._describe(attachment)
         descriptor = {**attachment, "caption": description["caption"], "crops": [],
                       "root_id": stable_id("root", attachment["key"], signature),
                       "content_sha256": signature, "version": 0, "grounded_concepts": {},
@@ -191,6 +188,37 @@ class ImageManager:
         self.store.put("image_cache", attachment["id"], descriptor)
         self.stats["new_images"] += 1
         return descriptor
+
+    def _describe(self, attachment):
+        """Retry a malformed description of the same image twice; never relax the schema."""
+        problem = None
+        for attempt in range(3):
+            system = IMAGE_DESCRIBER
+            if problem is not None:
+                system += (
+                    f"\n\nOUTPUT VALIDATION RETRY {attempt}/2\n"
+                    f"Validation error: {problem}\n"
+                    "Return the complete corrected JSON for the same image, with exactly the fields "
+                    "\"caption\" and \"concepts\"."
+                )
+            raw = None
+            try:
+                raw = self.gateway.complete("image_description", system, "Describe this new image.",
+                                            image_path=attachment["path"])
+                if not isinstance(raw, dict) or not isinstance(raw.get("caption"), str) \
+                        or not isinstance(raw.get("concepts"), list):
+                    raise ValueError("Invalid image description response: requires a string \"caption\" "
+                                     "and a list \"concepts\"")
+            except ValueError as exc:
+                problem = str(exc)
+                identifier = stable_id("image_description_attempt", attachment["key"], system)
+                self.store.put("image_description_attempt", identifier, {
+                    "id": identifier, "image_id": attachment["id"], "attempt": attempt + 1,
+                    "status": "invalid", "error": problem, "raw": raw, "system_prompt": system})
+                if attempt == 2:
+                    raise ValueError("Image description failed validation after 3 attempts: " + problem) from exc
+                continue
+            return raw
 
     def visible(self, ids):
         return [image_view(d) for iid in dict.fromkeys(ids)

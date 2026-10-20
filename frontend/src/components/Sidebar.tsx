@@ -7,6 +7,7 @@ import { EvidencePanel } from "./EvidencePanel";
 import { ImportPanel } from "./ImportPanel";
 import { StoredMemoryPanel } from "./StoredMemoryPanel";
 import type { MemorySnapshot, SavedMemory, MemoryJob } from "@/lib/memory-api";
+import type { RetrievalEvidence } from "@/lib/evidence-notes";
 import { EvidenceKind, LayerId, MemoryLayer, METHODS, PipelineState } from "@/lib/mock";
 
 type View = "import" | "architecture" | "evidence";
@@ -66,9 +67,10 @@ export function Sidebar({
   hoveredEvidence,
   onHoverEvidence,
   flashLayer,
-  method, onMethodChange,
+  method, onMethodChange, evidence,
   snapshot, onSelectMemory, onJob, onRefresh, dirty, onDirty,
 }: {
+  evidence: RetrievalEvidence | null;
   layers: MemoryLayer[];
   pipeline: PipelineState;
   hoveredEvidence: string | null;
@@ -121,7 +123,7 @@ export function Sidebar({
               }`}
               aria-hidden
             />
-            {anyLive ? "demo running" : "demo"}
+            {anyLive ? "running" : evidence ? "last question" : "idle"}
           </span>
         </button>
         {pipelineOpen ? <div id="sidebar-retrieval-pipeline" className="mt-3"><PipelinePanel state={pipeline} /></div> : <div className="mt-2 flex items-center gap-1.5 pl-4" aria-label="Pipeline step status">
@@ -167,6 +169,8 @@ export function Sidebar({
           )}
           {view === "evidence" && (
             <EvidencePanel
+              evidence={evidence}
+              memoryId={snapshot?.memory.id ?? null}
               activeKind={evidenceKind}
               onSelectKind={setEvidenceKind}
               hoveredEvidence={hoveredEvidence}

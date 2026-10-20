@@ -29,7 +29,7 @@ from .model import DMoE
 from .runtime import FORMAT
 
 TAUS = [0.0, 0.03, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0]
-CONFIG = {"radius": 2, "L": 4, "T": 10, "k_text": 5, "k_img": 5, "feature_scale": 11.0, "hyp_k": 3,
+CONFIG = {"radius": 2, "L": 4, "T": 10, "k_text": 5, "k_img": 5, "feature_scale": 11.0, "hyp_k": 1,
           "visual_seeds": "segment", "seg_min": 2, "max_turns": 8,
           "model": {"embed_dim": 512, "num_semantic_fusion_experts": 4, "num_struct_layers": 2, "struct_dim": 128,
                     "num_struct_heads": 4, "num_final_fusion_experts": 8, "expert_dim": 512}}

@@ -12,8 +12,9 @@ export function ChatArea({
   onSend,
   onClear,
   onToggleSidebar,
-  memoryName, statusText, error,
+  memoryName, statusText, error, updating,
 }: {
+  updating?: boolean;
   messages: ChatMessage[];
   streamedText: string;
   busy: boolean;
@@ -48,7 +49,7 @@ export function ChatArea({
       pendingUrls.current.add(src);
       try {
         const image = new Image(); image.src = src; await image.decode();
-        if (pendingUrls.current.has(src)) accepted.push({ id: src, name: file.name, src });
+        if (pendingUrls.current.has(src)) accepted.push({ id: src, name: file.name, src, file });
       } catch { URL.revokeObjectURL(src); pendingUrls.current.delete(src); errors.push(`${file.name}: this image could not be opened.`); }
     }
     if (!mounted.current) return;
@@ -97,22 +98,18 @@ export function ChatArea({
             <div className="text-[14px] font-medium text-[#23262E]">Mira</div>
           </div>
         </div>
+        {updating && <span role="status" className="ml-auto flex items-center gap-1.5 rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
       </header>
 
       {/* Message stream */}
       <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto scroll-paper px-5 py-6 md:px-6">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            <span className="text-[13px] text-[#8B897D]">Conversation cleared — memory layers are kept.</span>
-            <span className="font-mono text-[11px] text-[#A8A596]">Ask Mira something to start over.</span>
+            <span className="text-[13px] text-[#8B897D]">{memoryName ? "Ask Mira about this memory." : "Open a memory under Import to start asking."}</span>
+            <span className="font-mono text-[11px] text-[#A8A596]">Answers are retrieved from the memory and the exchange is saved to it.</span>
           </div>
         ) : (
           <>
-            <div className="flex justify-center">
-              <span className="rounded-full bg-[#E9E7DE] px-3 py-0.5 font-mono text-[10px] text-[#8B897D]">
-                Today
-              </span>
-            </div>
             {messages.map((m) => (
               <MessageBubble
                 key={m.id}
@@ -158,7 +155,7 @@ export function ChatArea({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             disabled={busy}
-            placeholder={busy ? statusText || "Mira is thinking…" : memoryName ? "Ask about this memory…" : "Ask anything — e.g. what about sparse image coverage?"}
+            placeholder={busy ? statusText || "Mira is thinking…" : memoryName ? "Ask about this memory…" : "Open a memory under Import first"}
             className="h-11 min-w-0 flex-1 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#23262E] placeholder:text-[#A8A596] focus:outline-none focus:ring-2 focus:ring-signal/60 disabled:opacity-60"
             autoComplete="off"
           />

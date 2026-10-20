@@ -93,6 +93,21 @@ def provenance_context(store, provenance, current, graph):
     return background, expanded
 
 
+def echo_context(store, turn_ids, current, graph):
+    """ECHO's community turns as complete original interactions, with the original images sent in them."""
+    wanted = set(turn_ids)
+    turns = sorted((t for t in store.all("turn") if t["id"] in wanted and t["ordinal"] < current["ordinal"]),
+                   key=lambda t: (t["ordinal"], t["id"]))
+    views = {}
+    from .vision import image_view
+    for descriptor in graph["image"].values():
+        views.setdefault(descriptor["turn_id"], []).append(image_view(descriptor))
+    background = [make_snippet(t, images=views.get(t["id"], t.get("image_views", []))) for t in turns]
+    images = [{k: graph["image"][a["id"]][k] for k in ("id", "key", "path", "turn_id", "role")}
+              for t in turns for a in t["user_images"] + t["assistant_images"] if a["id"] in graph["image"]]
+    return background, images
+
+
 def render_extraction(turns, traces, store, settings):
     histories, image_registry, allowed = {}, {}, {}
     manifest = {"history_definitions": {}, "image_definitions": {}, "dropped_background": [],
@@ -171,7 +186,8 @@ def render_extraction(turns, traces, store, settings):
 def qa_parts(current, trace, pending, current_images=None):
     """No generated facts, captions, episodes or graph associations reach Reader."""
     parts, placed = [], set()
-    selected = {a["id"]: a for a in trace.get("retrieved_images", [])}
+    echo = trace.get("echo") or {}
+    selected = {a["id"]: a for a in trace.get("retrieved_images", []) + echo.get("images", [])}
     all_pending = {p["id"]: p for p in pending}
     interactions = {s["turn_id"]: s for s in trace.get("background", [])
                     if s["turn_id"] not in all_pending}
@@ -179,6 +195,8 @@ def qa_parts(current, trace, pending, current_images=None):
         interactions[turn["id"]] = make_snippet(turn)
         for attachment in turn["user_images"] + turn["assistant_images"]:
             selected[attachment["id"]] = attachment
+    # ECHO turns keep their evidence type: a separate section, never repeating an interaction above.
+    related = [s for s in echo.get("background", []) if s["turn_id"] not in interactions]
 
     def text(value):
         parts.append({"type": "text", "text": value})
@@ -193,15 +211,21 @@ def qa_parts(current, trace, pending, current_images=None):
                       "origin_turn": attachment["turn_id"], "role": attachment["role"]})
         placed.add(iid)
 
-    text("RAW DIALOGUE (chronological; original messages):")
-    for snippet in sorted(interactions.values(), key=lambda s: (s["ordinal"], s["turn_id"])):
-        text("\n" + interaction_header(snippet))
-        for message in snippet["messages"]:
-            attachments = [a for a in snippet.get("attachments", []) if a["role"] == message["role"]]
-            text(message_text(message, attachments))
-            for attachment in attachments:
-                if attachment["id"] in selected:
-                    photo(selected[attachment["id"]])
+    def dialogue(snippets):
+        for snippet in sorted(snippets, key=lambda s: (s["ordinal"], s["turn_id"])):
+            text("\n" + interaction_header(snippet))
+            for message in snippet["messages"]:
+                attachments = [a for a in snippet.get("attachments", []) if a["role"] == message["role"]]
+                text(message_text(message, attachments))
+                for attachment in attachments:
+                    if attachment["id"] in selected:
+                        photo(selected[attachment["id"]])
+
+    if related:
+        text("RELATED BACKGROUND DIALOGUE (earlier interactions on the topic; original messages):")
+        dialogue(related)
+    text(("\n" if related else "") + "RAW DIALOGUE (chronological; original messages):")
+    dialogue(interactions.values())
     if set(selected) - placed:
         raise ValueError(f"Retrieved images lack provenance interactions: {sorted(set(selected) - placed)}")
     text("\n" + interaction_header(current, current=True))

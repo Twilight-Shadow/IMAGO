@@ -1,10 +1,12 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-export function GraphViewport({ children, width, height, expanded = false, resetKey = "", focus }: {
+export function GraphViewport({ children, width, height, expanded = false, resetKey = "", focus, fit = false, viewHeight = 420 }: {
   children: ReactNode; width: number; height: number; expanded?: boolean; resetKey?: string;
   focus?: { x: number; y: number; width: number; height: number };
+  /** Start (and reset) with the whole content centred, scaled down only when it does not fit. */
+  fit?: boolean; viewHeight?: number;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [transform, setTransform] = useState({ x: 20, y: 20, scale: 1 });
@@ -21,7 +23,13 @@ export function GraphViewport({ children, width, height, expanded = false, reset
     });
   }, []);
 
-  useEffect(() => { setTransform({ x: 20, y: 20, scale: 1 }); }, [resetKey]);
+  const home = useCallback(() => {
+    const box = host.current?.getBoundingClientRect();
+    if (!fit || !box) return { x: 20, y: 20, scale: 1 };
+    const scale = Math.max(0.3, Math.min(1, (box.width - 24) / width, (box.height - 24) / height));
+    return { scale, x: (box.width - width * scale) / 2, y: Math.max(12, (box.height - height * scale) / 2) };
+  }, [fit, width, height]);
+  useLayoutEffect(() => { setTransform(home()); }, [resetKey, home]);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -46,7 +54,7 @@ export function GraphViewport({ children, width, height, expanded = false, reset
     setTransform({ scale, x: box.width / 2 - (focus.x + focus.width / 2) * scale, y: box.height / 2 - (focus.y + focus.height / 2) * scale });
   }
 
-  return <div className={`relative overflow-hidden rounded-lg border border-[#28384F] bg-[#111927] ${expanded ? "h-full min-h-0" : "h-[420px]"}`}>
+  return <div className={`relative overflow-hidden rounded-lg border border-[#28384F] bg-[#111927] ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} data-small-scale={transform.scale < 0.55}
       className={`absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF] data-[small-scale=true]:[&_[data-node-label]]:hidden ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
       style={{ backgroundImage: "radial-gradient(#3c4e682e 1px, transparent 1px)", backgroundSize: "20px 20px" }}
@@ -78,7 +86,7 @@ export function GraphViewport({ children, width, height, expanded = false, reset
       <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">−</button>
       <span className="w-10 text-center font-mono text-[10px] text-[#96ACCA]">{Math.round(transform.scale * 100)}%</span>
       <button type="button" aria-label="Zoom in" onClick={() => centerZoom(1.25)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">+</button>
-      <button type="button" onClick={() => setTransform({ x: 20, y: 20, scale: 1 })} className="ml-1 border-l border-[#3B4D68] px-2 text-[10px] text-[#9CB5D8]">Reset view</button>
+      <button type="button" onClick={() => setTransform(home())} className="ml-1 border-l border-[#3B4D68] px-2 text-[10px] text-[#9CB5D8]">Reset view</button>
       {focus && <button type="button" onClick={locate} className="border-l border-[#3B4D68] px-2 text-[10px] text-[#B9D4F5]">Locate selection</button>}
     </div>
     <span className="pointer-events-none absolute right-3 top-3 rounded bg-[#0C1422]/80 px-2 py-1 text-[9px] text-[#8FA6C5]">Drag to pan · scroll to zoom</span>

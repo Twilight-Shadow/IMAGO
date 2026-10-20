@@ -1,11 +1,17 @@
+import type { RetrievalEvidence } from "./evidence-notes";
+
 export type MemoryJob = {
   id: string; memory_id: string; action: "replay" | "ask"; status: "queued" | "running" | "completed" | "failed";
   phase: string; completed: number; total: number; error?: string; revision?: number;
-  result?: { answer: string; trace: Record<string, unknown> };
+  question?: string; date?: string; stage?: "retrieval" | "answer" | "update";
+  images?: { id: string; name: string }[];
+  result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number } };
 };
 export type SavedMemory = {
   id: string; name: string; source: string; status: string; revision: number; scenario: string;
   updated_at: string; counts: Record<string, number>; total_turns?: number; total_images?: number; pending?: number; job?: MemoryJob;
+  /** Topic caches the service is committing in the background */
+  update?: { active: number; last: { status: string; reason: string; error?: string } | null };
 };
 export type EntityRecord = { id: string; name: string; aliases: string[]; source_turn_ids: string[]; manual_revision?: { revision: number } };
 export type EpisodeRecord = { id: string; description: string; type: string; source_turn_ids: string[]; bindings: { entity_id: string; role: string }[]; manual_revision?: { revision: number } };

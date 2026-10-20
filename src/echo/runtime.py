@@ -1,11 +1,12 @@
 """Trained ECHO on a live MIRA memory: background communities for the planner's context route.
 
 Seeds are the data entities HSGM matched to the planner's query vertices (vertex_map), never all
-participants of matched episodes. The best hypothesis and the next ones (up to hyp_k) are searched
-separately and their communities are unioned. For a question with an image, the segment where the most
+participants of matched episodes. The deployed configuration searches one community from the best
+hypothesis (hyp_k=1); with hyp_k > 1 the next hypotheses are searched separately and unioned. For a question with an image, the segment where the most
 similar memory photo was shared is an extra seed. A community reaches the Reader only as the original
 dialogue turns its nodes stand for.
 """
+import copy
 import hashlib
 import json
 import time
@@ -64,6 +65,12 @@ class EchoBackground:
             raise ValueError(f"ECHO was trained on {self.config['clip']} features, not {clip.version}")
         self.clip = clip
         self._store, self._revision, self._index = None, None, None
+
+    def bind(self, clip):
+        """The same loaded model over another Long-CLIP handle, with its own per-memory index cache."""
+        other = copy.copy(self)
+        other.clip, other._store, other._revision, other._index = clip, None, None, None
+        return other
 
     def index(self, store, graph):
         if self._index is None or self._store is not store or self._revision != store.revision:

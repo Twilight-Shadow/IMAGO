@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { jobRunning, memoryGet, memoryPost, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 
-type ServerMemory = { id: string; name: string; bytes: number };
 const control = "w-full rounded-lg border border-[#34435B] bg-[#101827] px-3 py-2 text-[12px] text-[#DDE6F4] outline-none focus:border-[#88AEDD]";
 
 export function ImportPanel({ memory, onSelect, onJob }: {
@@ -16,8 +15,6 @@ export function ImportPanel({ memory, onSelect, onJob }: {
   const [name, setName] = useState("");
   const [fallbackDate, setFallbackDate] = useState("");
   const [saved, setSaved] = useState<SavedMemory[]>([]);
-  const [sources, setSources] = useState<ServerMemory[] | null>(null);
-  const [sourceId, setSourceId] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -38,17 +35,6 @@ export function ImportPanel({ memory, onSelect, onJob }: {
       setFile(null); setName("");
       setNotice(mode === "memory" ? "Memory imported. Open Memory Architecture to inspect or revise it." : "History uploaded. Start replay below to construct its memory.");
     } catch (e) { setError(e instanceof Error ? e.message : "Import failed"); }
-    finally { setBusy(false); }
-  }
-
-  async function useSource() {
-    if (!sourceId) return;
-    setBusy(true); setError("");
-    try {
-      const result = await memoryPost<SavedMemory>({ op: "import-source", source_id: sourceId });
-      await refresh(); await onSelect(result);
-      setNotice("An editable copy is ready. The original run is unchanged.");
-    } catch (e) { setError(e instanceof Error ? e.message : "Could not import server memory"); }
     finally { setBusy(false); }
   }
 
@@ -113,10 +99,6 @@ export function ImportPanel({ memory, onSelect, onJob }: {
       {memory.source === "history" && memory.status !== "ready" && <button type="button" disabled={busy || running} onClick={replay} className="mt-3 w-full rounded-lg bg-[#7CC9B2] px-3 py-2 text-[12px] font-semibold text-[#102820] disabled:opacity-40">{running ? "Replay in progress…" : memory.job?.status === "failed" ? "Resume replay" : "Start replay"}</button>}
     </div>}
 
-    <div className="border-t border-ink-line pt-3">
-      <button type="button" onClick={async () => { try { setSources(await memoryGet<ServerMemory[]>("sources")); } catch (e) { setError(e instanceof Error ? e.message : "Could not list server memories"); } }} className="text-[11px] text-[#A6BEDF] hover:text-white">Use a memory already on this server ↗</button>
-      {sources && <div className="mt-3 space-y-2"><select aria-label="Server memory" className={control} value={sourceId} onChange={(e) => setSourceId(e.target.value)}><option value="">Choose a saved run</option>{sources.map((s) => <option key={s.id} value={s.id}>{s.name} ({Math.round(s.bytes / 1048576)} MB)</option>)}</select><button type="button" disabled={!sourceId || busy || running} onClick={useSource} className="rounded-lg border border-[#506A8D] px-3 py-2 text-[11px] text-[#C7D7EE] disabled:opacity-40">Import editable copy</button></div>}
-    </div>
     <div className="border-t border-ink-line pt-3">
       <div className="mb-2 flex items-center justify-between"><h3 className="text-[12px] text-[#CFDCEE]">Your memories</h3><button type="button" onClick={() => refresh().catch((e) => setError(e.message))} className="text-[10px] text-mist">Refresh</button></div>
       {saved.length === 0 && <p className="text-[11px] text-mist">Imported memories will appear here.</p>}

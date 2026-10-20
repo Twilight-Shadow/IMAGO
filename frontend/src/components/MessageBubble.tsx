@@ -4,6 +4,38 @@ import { useState } from "react";
 import { ChatMessage } from "@/lib/mock";
 import { ImageLightbox, type PreviewImage } from "./ImageLightbox";
 
+/** Basic Markdown of a reply: paragraphs, bullet/numbered lists, headings and **bold**. React elements only; no HTML is interpreted. */
+function inline(text: string) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) => part.length > 4 && part.startsWith("**") && part.endsWith("**") ? <strong key={i} className="font-semibold">{part.slice(2, -2)}</strong> : part);
+}
+
+function Rich({ text }: { text: string }) {
+  const blocks: React.ReactNode[] = [];
+  let list: { ordered: boolean; items: string[] } | null = null;
+  const flush = () => {
+    if (!list) return;
+    const items = list.items.map((item, i) => <li key={i}>{inline(item)}</li>);
+    blocks.push(list.ordered ? <ol key={blocks.length} className="list-decimal space-y-1 pl-5">{items}</ol> : <ul key={blocks.length} className="list-disc space-y-1 pl-5">{items}</ul>);
+    list = null;
+  };
+  for (const line of text.split("\n")) {
+    const item = line.match(/^\s*([-*•]|\d+[.)])\s+(.*)$/);
+    if (item) {
+      const ordered = /\d/.test(item[1]);
+      if (list && list.ordered !== ordered) flush();
+      list = list ?? { ordered, items: [] };
+      list.items.push(item[2]);
+      continue;
+    }
+    flush();
+    const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
+    if (heading) blocks.push(<p key={blocks.length} className="font-semibold">{inline(heading[1])}</p>);
+    else if (line.trim()) blocks.push(<p key={blocks.length}>{inline(line)}</p>);
+  }
+  flush();
+  return <div className="space-y-2">{blocks}</div>;
+}
+
 function AgentAvatar() {
   return (
     <span
@@ -85,7 +117,7 @@ export function MessageBubble({
           </div>
           <UserAvatar />
         </div>
-        <div className="mt-1 pr-10 font-mono text-[10px] text-[#9A988C]">{message.time}</div>
+        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#9A988C]">{message.time}</div>}
         {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
       </div>
     );
@@ -98,8 +130,9 @@ export function MessageBubble({
         <AgentAvatar />
         <div className="min-w-0 max-w-[76%]">
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
-            {text}
+            {message.streaming ? text : <Rich text={text} />}
             {message.streaming && <span className="stream-caret" aria-hidden />}
+            {!message.streaming && message.detail && <p className="mt-2 whitespace-pre-line border-t border-paper-line pt-2 text-[12px] leading-relaxed text-[#6B6F7A]">{message.detail}</p>}
             {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
               <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} />
             )}

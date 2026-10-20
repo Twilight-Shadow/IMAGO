@@ -25,7 +25,10 @@ def evaluate_scenario(memory, dataset_root, progress=None):
     questions = document["human-annotated QAs"]
     before = store.revision
     rows = []
-    output = store.directory / "evaluation"
+    # ECHO answers are a different system: keep their results apart from the fact-only evaluation.
+    echo = getattr(getattr(memory, "retriever", None), "echo", None)
+    echo = echo if getattr(memory, "settings", None) and memory.settings.echo_enabled else None
+    output = store.directory / ("evaluation-echo" if echo else "evaluation")
     manifest = {"scenario": store.scenario, "rounds": len(turns), "questions": len(questions),
                 "memory_revision": before, "dataset_sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
                 "protocol": "Build all scenario interactions chronologically, then answer every held-out QA independently.",
@@ -36,6 +39,8 @@ def evaluate_scenario(memory, dataset_root, progress=None):
                 "reader_prompt": READER, "planner_prompt": PLANNER,
                 "matcher": MATCHER_VERSION, "answer_protocol": ANSWER_PROTOCOL,
                 "settings": memory.settings.to_dict() if hasattr(memory, "settings") else store.meta("settings", {})}
+    if echo:
+        manifest["echo_model"] = echo.version
     write_json(output / "manifest.json", manifest)
     failures = 0
     for number, qa in enumerate(questions, 1):
@@ -44,7 +49,8 @@ def evaluate_scenario(memory, dataset_root, progress=None):
                          MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, manifest["speakers"], manifest["settings"],
                          getattr(getattr(memory, "gateway", None), "model", None),
                          getattr(getattr(memory, "gateway", None), "url", None),
-                         getattr(getattr(memory, "emb", None), "version", None), qa.get("question_image"))
+                         getattr(getattr(memory, "emb", None), "version", None), qa.get("question_image"),
+                         *([echo.version] if echo else []))
         current = {"id": qid, "key": store.scenario + "::" + qid, "scenario": store.scenario,
                    "session_id": "evaluation", "date": turns[-1]["date"], "date_precision": "day",
                    "user": qa["question"], "user_images": [], "ordinal": len(turns) + number,

@@ -24,27 +24,42 @@ class Settings:
     ppr_alpha: float = 0.15
     ppr_tau: float = 0.10
     ppr_beta: float = 0.10
+    # Answer planner routes context/both with ECHO background. Construction never runs ECHO, so this
+    # retrieval-time switch is not part of a memory's construction settings.
     echo_enabled: bool = False
     enable_thinking: bool = False
     text_embedding_model: str = "qwen3.7-text-embedding"
     text_embedding_dim: int = 1024
 
     def __post_init__(self):
-        if self.echo_enabled:
-            raise ValueError("ECHO is not trained: execution is disabled in this release.")
         if self.cache_tokens <= 0:
             raise ValueError("Cache flush threshold must be positive.")
 
     def to_dict(self):
         return asdict(self)
 
+    def construction(self):
+        return {k: v for k, v in asdict(self).items() if k != "echo_enabled"}
 
-def select_gpu(index: int = 4) -> dict:
-    """Resolve the physical nvidia-smi index BEFORE importing torch."""
-    if index not in (3, 4):
-        raise ValueError("This deployment is restricted to physical GPU 3 or 4.")
+
+def idle_gpu(min_free_mib: int = 12000) -> int:
+    """The physical GPU with the lowest utilization, then most free memory, that can hold SAM3 + Long-CLIP."""
+    rows = subprocess.check_output(
+        ["nvidia-smi", "--query-gpu=index,memory.free,utilization.gpu", "--format=csv,noheader,nounits"],
+        text=True, timeout=10).strip().splitlines()
+    gpus = [tuple(int(x) for x in row.split(",")) for row in rows]
+    usable = [g for g in gpus if g[1] >= min_free_mib]
+    if not usable:
+        raise RuntimeError(f"No GPU has {min_free_mib} MiB free.")
+    return min(usable, key=lambda g: (g[2], -g[1], g[0]))[0]
+
+
+def select_gpu(index: int | None = None) -> dict:
+    """Resolve the physical nvidia-smi index BEFORE importing torch; None picks an idle GPU."""
     if "torch" in sys.modules:
         raise RuntimeError("GPU isolation must precede torch imports.")
+    if index is None:
+        index = idle_gpu()
     uuid = subprocess.check_output(
         ["nvidia-smi", "-i", str(index), "--query-gpu=uuid", "--format=csv,noheader"],
         text=True, timeout=10,

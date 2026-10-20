@@ -17,6 +17,12 @@ class ModelError(RuntimeError):
     pass
 
 
+# Short calls normally finish in seconds (stored runs: planner <= 35 s, Reader <= 17 s). A provider that
+# stalls beyond this is retried with the identical request instead of holding the question for minutes.
+# Extraction legitimately runs longer and keeps the client's 120 s read timeout.
+INTERACTIVE_TIMEOUT = {"planner": 40, "reader": 40, "image_description": 40}
+
+
 def encode_original_image(path, uri_limit=20 * 1024 * 1024):
     """Send a full-frame image with longest edge <=2048; never overwrite the source."""
     data = Path(path).read_bytes()
@@ -111,8 +117,9 @@ class Gateway:
         start = time.perf_counter()
         for attempt in range(3):
             try:
-                r = self.client.post(self.url, headers={"Authorization": "Bearer " + self._key},
-                                     json=payload)
+                limit = INTERACTIVE_TIMEOUT.get(kind)
+                r = self.client.post(self.url, headers={"Authorization": "Bearer " + self._key}, json=payload,
+                                     **({"timeout": httpx.Timeout(limit, connect=15)} if limit else {}))
                 if r.status_code in (429, 502, 503, 504) and attempt < 2:
                     self.store.log_call({"kind": kind, "request_key": request_key,
                                          "status": r.status_code, "attempt": attempt + 1})

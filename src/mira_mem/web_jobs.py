@@ -1,98 +1,389 @@
-"""Real replay/QA jobs for console memories; uses the existing memory pipeline."""
+"""Resident console service: models stay on one GPU; replay/QA jobs run through the memory pipeline.
+
+`python -m mira_mem.web_jobs ROOT HOME` serves every console memory under HOME. It loads Long-CLIP, SAM3
+and ECHO once. The job thread runs queued jobs (job.json files written by web_memory.start_job) one at a
+time and keeps each memory's session (store, API clients, retrieval and ECHO indexes) open between
+questions. Answered turns join the memory's open topic cache exactly as in replay; when a cache closes
+(topic shift, capacity, session boundary) the update thread commits it, so questions never wait for
+extraction. Until committed, those turns stay pending and reach the Reader as raw dialogue.
+"""
+import contextlib
 import datetime as dt
+import fcntl
+import json
 import os
-from pathlib import Path
+import queue
 import sys
+import threading
 import time
 import uuid
-from .web_memory import Repository, dump, read_json, stamp, without_vectors
+from dataclasses import replace
+from pathlib import Path
+from .web_memory import Repository, dump, read_json, stamp
 
 
-def run(root, home, identifier):
-    repo = Repository(root, home)
+def turn_view(snippet, graph):
+    """An original interaction as shown in the console (captions are display metadata, not Reader input)."""
+    return {"id": snippet["turn_id"], "date": snippet["date"], "session_id": snippet.get("session_id"),
+            "ordinal": snippet["ordinal"],
+            "messages": [{"role": m["role"], "speaker": m.get("speaker") or m["role"].title(), "text": m["text"]}
+                         for m in snippet["messages"]],
+            "images": [{"id": a["id"], "role": a["role"], "stored": a["id"] in graph["image"],
+                        "caption": graph["image"].get(a["id"], {}).get("caption", "")}
+                       for a in snippet.get("attachments", [])]}
+
+
+def evidence(trace, graph):
+    """What each retrieval branch returned for one question, for the Evidence and Pipeline panels."""
+    reasons = trace["expanded_provenance"]
+    relation = lambda f: graph["relation"].get(f.get("relation_id"), {}).get("name") or f.get("predicate") or ""
+    factual = {"turns": [{**turn_view(s, graph), "reasons": reasons.get(s["turn_id"], [])} for s in trace["background"]],
+               "facts": [{"id": f["id"], "text": f["text"], "turn_ids": sorted({ev["source_turn_id"] for ev in f["evidence"]})}
+                         for f in trace["facts"]],
+               "images": [{"image_id": h["image_id"], "turn_id": h.get("origin_turn"), "score": round(h["score"], 4)}
+                          for h in trace["visual_hits"]],
+               "retrieved_images": [a["id"] for a in trace["retrieved_images"]]}
+    echo, background = trace.get("echo"), None
+    if echo:
+        background = {k: echo.get(k) for k in ("status", "model", "seconds", "seeds", "visual_seeds")}
+        if echo["status"] == "ok":
+            members = {n["id"] for n in echo["community"] if n["kind"] == "entity"}
+            background.update(
+                nodes=echo["community"], turns=len(echo["turns"]),
+                edges=[{"id": f["id"], "subject": f["subject_id"], "object": f["object_id"], "relation": relation(f),
+                        "text": f["text"], "observed": min((ev.get("observed_date") or "" for ev in f["evidence"]), default=""),
+                        "valid_time": f.get("valid_time")}
+                       for f in graph["fact"].values() if f["subject_id"] in members and f["object_id"] in members
+                       and f["subject_id"] != f["object_id"]],
+                crops={eid: [{"image_id": a["image_id"], "crop_id": a["crop_id"]} for a in links][:1]
+                       for eid, links in group_alignments(graph, members).items()})
+    return {"requested_route": trace["requested_route"], "executed_route": trace["executed_route"],
+            "need": trace["plan"].get("need"),
+            "echo_called": trace["echo_called"], "factual": factual, "background": background,
+            "timing": {"planner": trace["planner_seconds"], "retrieval": trace["local_seconds"],
+                       "echo": (echo or {}).get("seconds"), "total": trace["seconds"]}}
+
+
+def group_alignments(graph, entities):
+    out = {}
+    for link in graph["alignment"].values():
+        if link["entity_id"] in entities:
+            out.setdefault(link["entity_id"], []).append(link)
+    return out
+
+
+class Shared:
+    """A GPU model used by the job and update threads: one call at a time. Long-CLIP caches vectors in the
+    store this handle is bound to, i.e. the calling thread's own connection to its memory."""
+
+    def __init__(self, model, lock, store=None):
+        self._model, self._lock, self.store = model, lock, store
+
+    def __getattr__(self, name):
+        return getattr(self._model, name)
+
+    def _call(self, name, *args):
+        with self._lock:
+            if hasattr(self._model, "store"):
+                self._model.store = self.store
+            return getattr(self._model, name)(*args)
+
+    def text(self, texts):
+        return self._call("text", texts)
+
+    def image(self, paths):
+        return self._call("image", paths)
+
+    def ground(self, image_path, concept):
+        return self._call("ground", image_path, concept)
+
+
+class Models:
+    """GPU models shared by every memory: loaded once when the service starts."""
+
+    def __init__(self, root):
+        from .config import Settings, select_gpu
+        self.root, self.gpu = Path(root), select_gpu()
+        import torch
+        torch.set_num_threads(4)
+        from .embedding import LongCLIP
+        from echo import DEFAULT_MODEL
+        from echo.runtime import EchoBackground
+        self.lock = threading.RLock()
+        self.clip = LongCLIP(self.root / "models/LongCLIP-B/longclip-B.pt", None)
+        self.echo = EchoBackground(self.root / DEFAULT_MODEL, self.clip)
+        self._sam = {}
+        self.sam(Settings())
+
+    def sam(self, settings):
+        """SAM3 fixes its score threshold when loaded; keep one per threshold in use."""
+        with self.lock:
+            if settings.sam_score not in self._sam:
+                from .vision import SAM3
+                self._sam[settings.sam_score] = SAM3(self.root / "models/SAM3/sam3.pt", settings)
+            return self._sam[settings.sam_score]
+
+
+class Session:
+    """One memory opened by one thread (SQLite connections belong to their thread)."""
+
+    def __init__(self, repo, identifier, models, echo):
+        from .config import Settings
+        from .store import Store
+        from .llm import Gateway
+        from .text_embedding import TextEmbedding, SplitEmbedding
+        from .migration import check_text_space
+        from .vision import ImageManager
+        from .retrieval import Retriever
+        from .pipeline import MemorySystem
+        directory = repo.directory(identifier)
+        import sqlite3
+        with contextlib.closing(sqlite3.connect(directory / "memory.sqlite3")) as db:
+            scenario = json.loads(db.execute("SELECT data FROM metadata WHERE key='scenario'").fetchone()[0])
+        self.store = store = Store(directory, scenario)
+        store.db.execute("PRAGMA busy_timeout=60000")   # the other thread may be committing
+        settings = Settings(**store.meta("settings", {}))
+        store.set_meta("settings", settings.to_dict())
+        # QA answers context/both routes with ECHO; replay and commits (construction) never run it.
+        settings = replace(settings, echo_enabled=echo)
+        self.scenario, self.settings = scenario, settings
+        config = repo.root / "llm.json"
+        gateway = Gateway(config, store, settings.enable_thinking)
+        self.encoder = TextEmbedding(config, store, settings.text_embedding_model, settings.text_embedding_dim)
+        check_text_space(store, self.encoder)
+        clip = Shared(models.clip, models.lock, store)
+        emb = SplitEmbedding(self.encoder, clip)
+        images = ImageManager(store, gateway, emb, Shared(models.sam(settings), models.lock), settings)
+        for descriptor in store.all("image"):
+            store.put("image_cache", descriptor["id"], descriptor)
+        retriever = Retriever(store, gateway, emb, images, settings, models.echo.bind(clip) if echo else None)
+        self.memory = MemorySystem(store, gateway, emb, images, retriever, settings)
+
+    def close(self):
+        with contextlib.suppress(Exception):
+            self.encoder.client.close()
+        with contextlib.suppress(Exception):
+            self.store.db.close()
+
+
+class MemoryLocks:
+    """Each memory's writer lock, held by this service while its job or update thread works on it.
+    Editors and exports in other processes wait; the two threads share it instead of excluding each other."""
+
+    def __init__(self, repo):
+        self.repo, self.guard, self.held = repo, threading.Lock(), {}
+
+    @contextlib.contextmanager
+    def hold(self, identifier):
+        while True:
+            with self.guard:
+                entry = self.held.get(identifier)
+                if entry:
+                    entry[1] += 1
+                    break
+                handle = (self.repo.directory(identifier) / "writer.lock").open("a")
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    handle.close()
+                else:
+                    self.held[identifier] = [handle, 1]
+                    break
+            time.sleep(0.2)                     # an edit or export is in progress
+        try:
+            yield
+        finally:
+            with self.guard:
+                entry = self.held[identifier]
+                entry[1] -= 1
+                if not entry[1]:
+                    fcntl.flock(entry[0], fcntl.LOCK_UN)
+                    entry[0].close()
+                    del self.held[identifier]
+
+
+class Updater(threading.Thread):
+    """Commits closed topic caches in order, in the background. update.json records them per memory."""
+
+    def __init__(self, repo, models, locks):
+        super().__init__(daemon=True)
+        self.repo, self.models, self.locks = repo, models, locks
+        self.queue, self.sessions, self.guard, self.taken = queue.Queue(), {}, threading.Lock(), {}
+
+    def committing(self, identifier):
+        with self.guard:
+            return set(self.taken.get(identifier, ()))
+
+    def submit(self, identifier, turn_ids, reason, batch=None):
+        batch = batch or {"id": uuid.uuid4().hex, "turn_ids": list(turn_ids), "reason": reason,
+                          "status": "queued", "queued_at": stamp()}
+        with self.guard:
+            self.taken.setdefault(identifier, set()).update(batch["turn_ids"])
+        self.record(identifier, batch)
+        self.queue.put((identifier, batch))
+
+    def record(self, identifier, batch, **values):
+        with self.guard:
+            path = self.repo.directory(identifier) / "update.json"
+            state = read_json(path) if path.is_file() else {"batches": []}
+            batch.update(values)
+            state["batches"] = [b for b in state["batches"] if b["id"] != batch["id"]][-19:] + [batch]
+            dump(path, state)
+
+    def resume(self):
+        """Batches an earlier service accepted but did not finish (commits are idempotent per cache)."""
+        for path in self.repo.home.glob("*/update.json"):
+            try:
+                for batch in read_json(path)["batches"]:
+                    if batch["status"] in ("queued", "running"):
+                        self.submit(path.parent.name, batch["turn_ids"], batch["reason"], {**batch, "status": "queued"})
+            except (OSError, ValueError, KeyError) as error:
+                print(f"cannot resume updates of {path.parent.name}: {error}", flush=True)
+
+    def run(self):
+        while True:
+            identifier, batch = self.queue.get()
+            try:
+                self.record(identifier, batch, status="running", started_at=stamp())
+                with self.locks.hold(identifier):
+                    if identifier not in self.sessions:
+                        self.sessions[identifier] = Session(self.repo, identifier, self.models, echo=False)
+                    store = self.sessions[identifier].store
+                    pending = set(store.meta("pending", []))
+                    turns = [store.get("turn", tid) for tid in batch["turn_ids"] if tid in pending]
+                    if turns:
+                        self.sessions[identifier].memory.flush(batch["reason"], turns)
+                    self.record(identifier, batch, status="done", revision=store.revision, finished_at=stamp())
+            except Exception as error:
+                # The turns stay pending and rejoin the open cache, so a later cache commits them.
+                self.record(identifier, batch, status="failed", error=str(error)[:1000], finished_at=stamp())
+                session = self.sessions.pop(identifier, None)
+                if session:
+                    session.close()
+            finally:
+                with self.guard:
+                    self.taken.get(identifier, set()).difference_update(batch["turn_ids"])
+
+
+def ask(job, session, updater, identifier, progress):
+    memory, store, scenario = session.memory, session.store, session.scenario
+    closed = []
+
+    def commit(turn_ids, reason):
+        closed.append(reason)
+        updater.submit(identifier, turn_ids, reason)
+
+    memory.committer = commit
+    memory.committing = lambda: updater.committing(identifier)
+    previous = store.all("turn")
+    tid = "chat_" + uuid.uuid4().hex
+    speakers = previous[-1].get("speakers") if previous else None
+    current = {"id": tid, "key": scenario + "::" + tid, "scenario": scenario,
+               "session_id": "console_chat", "date": dt.date.fromisoformat(job["date"]).isoformat(),
+               "date_precision": "day", "ordinal": max((t["ordinal"] for t in previous), default=-1) + 1,
+               "user": job["question"], "source_file": None,
+               "user_images": [{"id": image["id"], "key": scenario + "::" + image["id"], "path": image["path"],
+                                "turn_id": tid, "role": "user"} for image in job.get("images", [])],
+               "speakers": speakers or {"user": "User", "assistant": "Assistant"}}
+    progress(phase="Routing the query and retrieving memory", stage="retrieval")
+    graph = memory.retriever.graph()
+    trace = memory.prepare(current, answering=True)
+    found = evidence(trace, graph)
+    progress(phase="Generating the answer", stage="answer", result={"evidence": found})
+    started = time.perf_counter()
+    answer, trace = memory.answer(current, persist=True, conversational=True)   # reuses the prepared retrieval
+    found["timing"]["reader"] = round(time.perf_counter() - started, 3)
+    # The turn joined the open topic cache; a cache it closed is committed by the update thread.
+    taken = updater.committing(identifier)
+    update = {"committing": closed, "open_cache": sum(t not in taken for t in store.meta("pending", []))}
+    progress(result={"answer": answer, "reader_output": trace["reader_output"], "evidence": found, "update": update})
+
+
+def run(repo, job, models, sessions, updater, locks):
+    identifier = job["memory_id"]
     directory = repo.directory(identifier)
-    # start_job releases the writer lock after publishing the child PID.
-    for _ in range(100):
-        job = read_json(directory / "job.json")
-        if job.get("pid") == os.getpid():
-            break
-        time.sleep(0.05)
-    store = encoder = None
 
     def progress(**values):
         job.update(values, updated_at=stamp())
         dump(directory / "job.json", job)
 
     try:
-        with repo.lock(directory, wait=True):
-            progress(status="running", phase="Loading memory models")
-            from .config import Settings, select_gpu
-            select_gpu(4)
-            from .store import Store
-            from .llm import Gateway
-            from .embedding import LongCLIP
-            from .text_embedding import TextEmbedding, SplitEmbedding
-            from .migration import check_text_space
-            from .vision import SAM3, ImageManager
-            from .retrieval import Retriever
-            from .pipeline import MemorySystem
-            import sqlite3
-            import torch
-            with sqlite3.connect(directory / "memory.sqlite3") as db:
-                import json
-                scenario = json.loads(db.execute("SELECT data FROM metadata WHERE key='scenario'").fetchone()[0])
-            store = Store(directory, scenario)
-            settings = Settings(**store.meta("settings", {}))
-            store.set_meta("settings", settings.to_dict())
-            torch.set_num_threads(4)
-            gateway = Gateway(Path(root) / "llm.json", store, settings.enable_thinking)
-            encoder = TextEmbedding(Path(root) / "llm.json", store, settings.text_embedding_model, settings.text_embedding_dim)
-            check_text_space(store, encoder)
-            clip = LongCLIP(Path(root) / "models/LongCLIP-B/longclip-B.pt", store)
-            emb = SplitEmbedding(encoder, clip)
-            sam = SAM3(Path(root) / "models/SAM3/sam3.pt", settings)
-            images = ImageManager(store, gateway, emb, sam, settings)
-            for descriptor in store.all("image"):
-                store.put("image_cache", descriptor["id"], descriptor)
-            retriever = Retriever(store, gateway, emb, images, settings)
-            memory = MemorySystem(store, gateway, emb, images, retriever, settings)
+        with locks.hold(identifier):
+            progress(status="running", phase="Opening memory", gpu=models.gpu["physical_index"])
             if job["action"] == "replay":
-                turns = read_json(directory / "turns.json")
-                progress(phase="Replaying chat history", total=len(turns), completed=len(store.all("turn")))
+                stale = sessions.pop(identifier, None)
+                if stale:
+                    stale.close()
+                session = Session(repo, identifier, models, echo=False)
+                try:
+                    turns = read_json(directory / "turns.json")
+                    store = session.store
+                    progress(phase="Replaying chat history", total=len(turns), completed=len(store.all("turn")))
 
-                def on_turn(event):
-                    completed = len(store.all("turn"))
-                    progress(completed=completed, revision=event["revision"],
-                             phase="Extracting and committing final memories" if completed == len(turns) else "Replaying chat history")
+                    def on_turn(event):
+                        completed = len(store.all("turn"))
+                        progress(completed=completed, revision=event["revision"],
+                                 phase="Extracting and committing final memories" if completed == len(turns) else "Replaying chat history")
 
-                memory.replay(turns, progress=on_turn)
-                progress(completed=len(turns))
+                    session.memory.replay(turns, progress=on_turn)
+                    progress(completed=len(turns), revision=store.revision)
+                finally:
+                    session.close()
             else:
-                progress(phase="Retrieving memory and generating a reply")
-                previous = store.all("turn")
-                tid = "chat_" + uuid.uuid4().hex
-                current = {"id": tid, "key": scenario + "::" + tid, "scenario": scenario,
-                    "session_id": "console_chat", "date": dt.date.fromisoformat(job["date"]).isoformat(), "date_precision": "day",
-                    "ordinal": max((t["ordinal"] for t in previous), default=-1) + 1,
-                    "user": job["question"], "user_images": [], "source_file": None,
-                    "speakers": previous[-1].get("speakers", {"user": "User", "assistant": "Assistant"}) if previous else {"user": "User", "assistant": "Assistant"}}
-                answer, trace = memory.answer(current, persist=True)
-                # Preserve the answer even when the subsequent memory commit fails.
-                progress(phase="Updating memory", result={"answer": answer,
-                    "trace": without_vectors({k: trace[k] for k in ("facts", "episodes", "visual_hits", "seconds") if k in trace})})
-                memory.flush("console_chat")
+                if identifier not in sessions:
+                    sessions[identifier] = Session(repo, identifier, models, echo=True)
+                ask(job, sessions[identifier], updater, identifier, progress)
             repo.update_info(identifier, status="ready")
-            progress(status="completed", phase="Complete", revision=store.revision, finished_at=stamp())
+            progress(status="completed", phase="Complete", finished_at=stamp())
     except Exception as error:
         # Gateway errors redact credentials; never return prompts or worker logs.
         progress(status="failed", phase="Job failed", error=str(error)[:1000], finished_at=stamp())
         repo.update_info(identifier, status="failed" if job["action"] == "replay" else "ready")
-    finally:
-        if encoder:
-            encoder.client.close()
-        if store:
-            store.db.close()
+        stale = sessions.pop(identifier, None)
+        if stale:
+            stale.close()
+
+
+def queued(repo):
+    jobs = []
+    for path in repo.home.glob("*/job.json"):
+        try:
+            job = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if job.get("status") == "queued":
+            jobs.append(job)
+    return sorted(jobs, key=lambda job: job["started_at"])
+
+
+def serve(root, home):
+    repo = Repository(root, home)
+    lock = (repo.home / "service.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return                                  # another service already owns the GPU models
+    state = {"pid": os.getpid(), "status": "loading", "started_at": stamp()}
+    dump(repo.home / "service.json", state)
+    try:
+        models = Models(root)
+    except Exception as error:
+        dump(repo.home / "service.json", {**state, "status": "failed", "error": str(error)[:1000]})
+        raise
+    locks = MemoryLocks(repo)
+    updater = Updater(repo, models, locks)
+    updater.start()
+    updater.resume()
+    dump(repo.home / "service.json", {**state, "status": "ready", "gpu": models.gpu["physical_index"], "ready_at": stamp()})
+    sessions = {}
+    while True:
+        for job in queued(repo):
+            try:
+                run(repo, job, models, sessions, updater, locks)
+            except Exception as error:          # a broken job must not stop the service
+                print(f"job {job['id']} failed outside its handler: {error}", flush=True)
+        time.sleep(0.3)
 
 
 if __name__ == "__main__":
-    run(*sys.argv[1:4])
+    serve(*sys.argv[1:3])

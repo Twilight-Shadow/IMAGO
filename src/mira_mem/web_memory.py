@@ -19,6 +19,7 @@ import sys
 import time
 import uuid
 import zipfile
+from PIL import Image
 
 GRAPH_KINDS = ("entity", "relation", "fact", "episode", "image", "alignment", "decision")
 SCHEMA = """
@@ -295,6 +296,12 @@ class Repository:
                 result["pending"] = len(meta(db, "pending", []))
         if (directory / "job.json").is_file():
             result["job"] = self.job(identifier)
+        if (directory / "update.json").is_file():
+            batches = read_json(directory / "update.json")["batches"]
+            # Topic caches the service commits in the background; a dead service cannot finish them.
+            alive = self.service_alive()
+            result["update"] = {"active": sum(b["status"] in ("queued", "running") for b in batches) if alive else 0,
+                                "last": batches[-1] if batches else None}
         return result
 
     def update_info(self, identifier, **values):
@@ -313,22 +320,6 @@ class Repository:
             except (ValueError, sqlite3.Error):
                 continue
         return sorted(results, key=lambda r: r["updated_at"], reverse=True)
-
-    def sources(self):
-        result = []
-        for path in (self.root / "runs").glob("**/memory.sqlite3"):
-            if path.is_relative_to(self.home):
-                continue
-            relative = str(path.parent.relative_to(self.root / "runs"))
-            result.append({"id": hashlib.sha256(relative.encode()).hexdigest()[:24], "name": relative,
-                           "bytes": path.stat().st_size, "modified": path.stat().st_mtime})
-        return sorted(result, key=lambda row: row["modified"], reverse=True)
-
-    def import_source(self, source_id):
-        source = next((s for s in self.sources() if s["id"] == source_id), None)
-        if not source:
-            raise ValueError("Server memory no longer exists")
-        return self.import_memory(self.root / "runs" / source["name"] / "memory.sqlite3", source["name"].split("/")[-1], "server")
 
     def import_memory(self, path, name, source="file"):
         path = Path(path)
@@ -681,17 +672,23 @@ class Repository:
                 dump(path, job)
         return job
 
-    def start_job(self, identifier, action, question=None, day=None):
+    def start_job(self, identifier, action, question=None, day=None, images=()):
         if action not in ("replay", "ask"):
             raise ValueError("Unsupported job")
         directory = self.directory(identifier)
         if action == "replay" and not (directory / "turns.json").exists():
             raise ValueError("This memory has no imported chat history to replay")
-        if action == "ask" and (not isinstance(question, str) or not question.strip()):
+        if action == "ask" and not isinstance(question, str):
             raise ValueError("Enter a question")
+        if action == "ask" and not question.strip() and not images:
+            raise ValueError("Enter a question or attach an image")
+        if len(images) > 8:
+            raise ValueError("Attach at most 8 images")
         if action == "ask":
             dt.date.fromisoformat(day)
-        with self.lock(self.home), self.lock(directory):
+        # Only the job bookkeeping is locked here: the service takes each memory's writer lock itself and
+        # shares it with its background commits, so a question never waits for a memory update.
+        with self.lock(self.home):
             if action == "ask" and read_json(directory / "console.json")["status"] != "ready":
                 raise Conflict("Finish replay before asking this memory a question")
             for item in self.home.glob("*/job.json"):
@@ -700,20 +697,55 @@ class Repository:
                     raise Conflict("Another memory job is using the console worker. Wait for it to finish.")
             job = {"id": uuid.uuid4().hex, "memory_id": identifier, "action": action, "status": "queued",
                    "phase": "Starting", "completed": 0, "total": read_json(directory / "console.json").get("total_turns", 0) if action == "replay" else 0,
-                   "started_at": stamp(), "question": question, "date": day}
-            dump(directory / "job.json", job)
+                   "started_at": stamp(), "question": question, "date": day, "images": []}
+            # Chat images become part of the memory directory, like replayed history images.
+            for upload in images:
+                source = Path(upload["path"]).resolve()
+                if not source.is_relative_to(self.home / "incoming") or not source.is_file():
+                    raise ValueError("Invalid upload location")
+                with Image.open(source) as opened:
+                    opened.verify()
+                target = directory / "chat-images" / (uuid.uuid4().hex + source.suffix.lower())
+                target.parent.mkdir(exist_ok=True)
+                shutil.move(source, target)
+                job["images"].append({"id": "chat_img_" + target.stem[:16], "path": str(target),
+                                      "name": str(upload.get("name", ""))[:160]})
             try:
-                with (directory / "worker.log").open("ab") as log:
-                    process = subprocess.Popen([sys.executable, "-m", "mira_mem.web_jobs", str(self.root), str(self.home), identifier],
-                        stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                        cwd=self.root, env={**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONUNBUFFERED": "1"})
+                service = self.service()
             except Exception:
-                job.update(status="failed", error="Could not start the memory worker. Please retry.", finished_at=stamp())
+                job.update(status="failed", error="Could not start the memory service. Please retry.", finished_at=stamp())
                 dump(directory / "job.json", job)
                 raise
-            job["pid"] = process.pid
+            # The resident service picks queued jobs up; its PID tells whether the job can still finish.
+            job.update(pid=service["pid"], phase="Waiting for the models to load" if service["status"] == "loading" else "Queued")
             dump(directory / "job.json", job)
             return job
+
+    def service_alive(self):
+        path = self.home / "service.json"
+        state = read_json(path) if path.is_file() else {}
+        pid = state.get("pid")
+        try:
+            return bool(pid and state.get("status") in ("loading", "ready")
+                        and b"mira_mem.web_jobs" in Path(f"/proc/{pid}/cmdline").read_bytes())
+        except OSError:
+            return False
+
+    def service(self):
+        """State of the resident model service (mira_mem.web_jobs), started if it is not running."""
+        path = self.home / "service.json"
+        if self.service_alive():
+            return read_json(path)
+        with (self.home / "service.log").open("ab") as log:
+            process = subprocess.Popen([sys.executable, "-m", "mira_mem.web_jobs", str(self.root), str(self.home)],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
+                cwd=self.root, env={**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONUNBUFFERED": "1"})
+        for _ in range(100):                    # the service publishes its state before loading models
+            time.sleep(0.05)
+            state = read_json(path) if path.is_file() else {}
+            if state.get("pid") == process.pid:
+                return state
+        return {"pid": process.pid, "status": "loading"}
 
 
 def main():
@@ -725,10 +757,6 @@ def main():
         identifier = request.get("memory_id")
         if op == "list":
             result = repo.list()
-        elif op == "sources":
-            result = repo.sources()
-        elif op == "import-source":
-            result = repo.import_source(request["source_id"])
         elif op in ("import-memory", "import-history"):
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
@@ -746,8 +774,16 @@ def main():
             result = repo.asset(identifier, request["image_id"], request.get("crop_id"))
         elif op == "job":
             result = repo.job(identifier)
+        elif op == "service":
+            result = repo.service()
+        elif op == "info":
+            result = repo.info(identifier)
         elif op in ("replay", "ask"):
-            result = repo.start_job(identifier, op, request.get("question"), request.get("date"))
+            images = request.get("images") or []
+            for upload in images:
+                if not Path(upload["path"]).resolve().is_relative_to(repo.home / "incoming"):
+                    raise ValueError("Invalid upload location")
+            result = repo.start_job(identifier, op, request.get("question"), request.get("date"), images)
         else:
             raise ValueError("Unsupported memory operation")
         print(encode({"ok": True, "data": result}))

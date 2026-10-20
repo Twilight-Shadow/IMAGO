@@ -5,9 +5,9 @@ from .context import render_extraction, qa_context, qa_parts
 from .dataset import user_view, check_source_turn, check_replay_prefix
 from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
-from .prompts import EXTRACTOR, READER
+from .prompts import CHAT_READER, EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
-from .answers import parse_answer, ANSWER_PROTOCOL
+from .answers import parse_answer, ANSWER_PROTOCOL, CHAT_PROTOCOL
 from .retrieval import RETRIEVAL_VERSION
 from .prompts import PLANNER
 from .invariants import assert_fact_backed_graph
@@ -17,6 +17,10 @@ class MemorySystem:
     def __init__(self, store, gateway, emb, images, retriever, settings):
         self.store, self.gateway, self.emb = store, gateway, emb
         self.images, self.retriever, self.settings = images, retriever, settings
+        # A closed topic cache is committed synchronously, unless a service sets `committer(turn_ids,
+        # reason)` to commit it later; `committing()` then names the pending turns it has taken over.
+        self.committer = None
+        self.committing = set
 
     def _extract(self, cache_id, turns, prompt, manifest):
         """Retry invalid output twice against the same original source, never weaken validation."""
@@ -50,8 +54,9 @@ class MemorySystem:
                            "system_prompt": system})
             return raw, extraction, attempt + 1
 
-    def flush(self, reason="explicit"):
-        turns = self.store.pending()
+    def flush(self, reason="explicit", turns=None):
+        """Extract and commit one cache: the given pending turns, by default the whole pending cache."""
+        turns = self.store.pending() if turns is None else turns
         if not turns:
             return None
         cache_id = stable_id("cache", self.store.scenario, [t["id"] for t in turns])
@@ -91,7 +96,7 @@ class MemorySystem:
                                                "error_type": type(exc).__name__, "reason": str(exc)[:500]})
             raise
 
-    def prepare(self, current):
+    def prepare(self, current, answering=False):
         if current.get("scenario", self.store.scenario) != self.store.scenario:
             raise ValueError("Current interaction belongs to another scenario")
         if any(t["ordinal"] >= current["ordinal"] for t in self.store.all("turn")):
@@ -103,19 +108,20 @@ class MemorySystem:
             else:
                 self.images.ensure(attachment)
         pending = self.store.pending()
+        echo = answering and self.settings.echo_enabled
         prepared_key = stable_id("prepared_snapshot_v2", user_view(current),
                                 current.get("evaluation_query", False), self.store.revision, pending,
                                 RETRIEVAL_VERSION, PLANNER, READER,
                                 getattr(self.gateway, "model", None), getattr(self.gateway, "url", None),
                                 getattr(self.emb, "version", "unknown"),
                                 getattr(getattr(self.emb, "clip", None), "version", None),
-                                self.settings.to_dict())
+                                self.settings.to_dict(), *([self.retriever.echo.version] if echo else []))
         existing = self.store.get("prepared", prepared_key)
         if existing:
             if existing["query"] != current["user"]:
                 raise ValueError("A prepared turn ID cannot change its user message")
             return existing
-        trace = self.retriever.retrieve(current, pending)
+        trace = self.retriever.retrieve(current, pending, answering=answering)
         trace["qa_context"] = qa_context(current, trace, pending, trace["current_image_views"])
         trace["qa_parts"] = qa_parts(current, trace, pending, trace["current_image_views"])
         self.store.put("prepared", prepared_key, trace, immutable=True)
@@ -130,22 +136,37 @@ class MemorySystem:
             self.images.ensure(attachment)
         turn = copy.deepcopy(turn)
         turn["image_views"] = self.images.visible([a["id"] for a in turn["user_images"] + turn["assistant_images"]])
-        pending = self.store.pending()
+        # The open cache: pending turns that no committer has taken over yet.
+        taken = self.committing()
+        cache = [p for p in self.store.pending() if p["id"] not in taken]
+        reasons = self.flush_reasons(cache, turn)
+        if reasons:
+            self.close_cache(cache, "+".join(reasons))
+            cache = []
+        self.store.append_turn(turn, trace)
+        cache.append(self.store.get("turn", turn["id"]))
+        if sum(estimate_tokens(round_text(p)) for p in cache) >= self.settings.cache_tokens:
+            self.close_cache(cache, "capacity")
+
+    def flush_reasons(self, cache, turn):
+        """Why the open cache must be committed before `turn` joins: capacity, topic shift, new session."""
         reasons = []
-        if pending:
-            if sum(estimate_tokens(round_text(p)) for p in pending + [turn]) > self.settings.cache_tokens:
+        if cache:
+            if sum(estimate_tokens(round_text(p)) for p in cache + [turn]) > self.settings.cache_tokens:
                 reasons.append("capacity")
-            recent = pending[-self.settings.topic_window:]
+            recent = cache[-self.settings.topic_window:]
             vectors = self.emb.text([round_text(turn)] + [round_text(p) for p in recent])
             if float((vectors[1:] @ vectors[0]).max()) < self.settings.topic_threshold:
                 reasons.append("topic")
-            if turn["session_id"] != pending[-1]["session_id"]:
+            if turn["session_id"] != cache[-1]["session_id"]:
                 reasons.append("session_boundary")
-        if reasons:
-            self.flush("+".join(reasons))
-        self.store.append_turn(turn, trace)
-        if sum(estimate_tokens(round_text(p)) for p in self.store.pending()) >= self.settings.cache_tokens:
-            self.flush("capacity")
+        return reasons
+
+    def close_cache(self, turns, reason):
+        if self.committer is None:
+            self.flush(reason, turns)
+        else:
+            self.committer([t["id"] for t in turns], reason)
 
     def replay(self, turns, limit=None, finish=True, progress=None):
         chosen = turns[:limit] if limit is not None else turns
@@ -167,14 +188,18 @@ class MemorySystem:
         if finish:
             self.flush("replay_end")
 
-    def answer(self, current, persist=False):
-        trace = self.prepare(current)
-        raw = self.gateway.complete("reader", READER, trace["qa_parts"], json_output=False)
+    def answer(self, current, persist=False, conversational=False):
+        """Evaluation answers use READER's Answer: line; conversational replies are the whole message."""
+        trace = self.prepare(current, answering=True)
+        prompt, protocol = (CHAT_READER, CHAT_PROTOCOL) if conversational else (READER, ANSWER_PROTOCOL)
+        raw = self.gateway.complete("reader", prompt, trace["qa_parts"], json_output=False)
         # Save even malformed output before parsing; never retry with another LLM call.
-        record = {"id": current["id"], "raw_output": raw, "protocol": ANSWER_PROTOCOL}
+        record = {"id": current["id"], "raw_output": raw, "protocol": protocol}
         self.store.put("reader_output", current["id"], record)
-        answer = parse_answer(raw)
-        trace = {**trace, "reader_output": raw, "parsed_answer": answer, "answer_protocol": ANSWER_PROTOCOL}
+        if conversational and not raw.strip():
+            raise ValueError("Reader returned an empty reply")
+        answer = raw.strip() if conversational else parse_answer(raw)
+        trace = {**trace, "reader_output": raw, "parsed_answer": answer, "answer_protocol": protocol}
         if persist:
             turn = {**current, "assistant": raw, "assistant_images": []}
             self.append_completed(turn, trace)
