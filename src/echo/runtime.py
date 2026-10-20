@@ -1,0 +1,131 @@
+"""Trained ECHO on a live MIRA memory: background communities for the planner's context route.
+
+Seeds are the data entities HSGM matched to the planner's query vertices (vertex_map), never all
+participants of matched episodes. The best hypothesis and the next ones (up to hyp_k) are searched
+separately and their communities are unioned. For a question with an image, the segment where the most
+similar memory photo was shared is an extra seed. A community reaches the Reader only as the original
+dialogue turns its nodes stand for.
+"""
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from .engine import Engine, NodeCache, ball, hypothesis_views
+from .features import query_text
+from .graph import build, store_records
+from .model import DMoE
+from .search import Searcher
+
+FORMAT = "mira-echo-v1"
+
+
+def load_checkpoint(directory, device="cpu"):
+    directory = Path(directory)
+    config = json.loads((directory / "config.json").read_text())
+    if config.get("format") != FORMAT:
+        raise ValueError(f"{directory} is not a {FORMAT} checkpoint")
+    model = DMoE(**config["model"])
+    model.load_state_dict(torch.load(directory / "model.pt", map_location="cpu", weights_only=True))
+    digest = hashlib.sha256((directory / "model.pt").read_bytes() + (directory / "config.json").read_bytes())
+    return model.to(device).eval(), config, "echo-" + digest.hexdigest()[:16]
+
+
+class MemoryIndex:
+    """ECHO's graph and lazily computed node inputs for one memory revision."""
+
+    def __init__(self, g, clip, config):
+        self.g, self.nodes = g, NodeCache(g, clip, config)
+        self.entity = g.entity_index()
+        self.image_ids = sorted(g.images)
+        self.image_vecs = (np.stack([g.images[i] for i in self.image_ids]) if self.image_ids
+                           else np.zeros((0, clip.dim), np.float32))
+        segment_of = {t: g.n_ent + g.n_ep + j for j, sg in enumerate(g.segments) for t in sg["turn_ids"]}
+        turn_of = {im["id"]: t for t, ims in g.turn_images.items() for im in ims}
+        self.image_segment = {i: segment_of.get(turn_of.get(i)) for i in self.image_ids}
+
+    def photo_segment(self, vector):
+        """Segment node where the memory photo most similar to `vector` was shared."""
+        if not self.image_ids:
+            return None
+        q = np.asarray(vector, np.float32)
+        q = q / max(float(np.linalg.norm(q)), 1e-12)
+        return self.image_segment.get(self.image_ids[int(np.argmax(self.image_vecs @ q))])
+
+
+class EchoBackground:
+    def __init__(self, directory, clip, device=None):
+        self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        self.model, self.config, self.version = load_checkpoint(directory, self.device)
+        if clip.version != self.config["clip"]:
+            raise ValueError(f"ECHO was trained on {self.config['clip']} features, not {clip.version}")
+        self.clip = clip
+        self._store, self._revision, self._index = None, None, None
+
+    def index(self, store, graph):
+        if self._index is None or self._store is not store or self._revision != store.revision:
+            self._index = MemoryIndex(build(store_records(store, graph)), self.clip, self.config)
+            self._store, self._revision = store, store.revision
+        return self._index
+
+    def seeds(self, idx, match, query_images):
+        """(best seeds, hypotheses, visual seeds) as node lists, blocked nodes removed."""
+        g, cfg = idx.g, self.config
+        ranked = sorted(match.get("matches", []), key=lambda m: -m["weight"])
+        hyps = [h for h in (sorted({idx.entity[e] for e in m["vertex_map"].values() if e in idx.entity})
+                            for m in ranked) if h]
+        seeds = [v for v in hyps[0] if v not in g.blocked] if hyps else []
+        hyps = [h for h in ([v for v in h if v not in g.blocked] for h in hyps) if h]
+        visual = []
+        if cfg["visual_seeds"] == "segment":
+            for image in query_images:
+                node = idx.photo_segment(image["vector"])
+                if node is not None and node not in visual:
+                    visual.append(node)
+        if visual:
+            seeds = list(dict.fromkeys(seeds + visual))
+            hyps = [list(dict.fromkeys(h + visual)) for h in (hyps or [seeds])]
+        return seeds, hyps, visual
+
+    def search(self, store, graph, match, current):
+        start = time.perf_counter()
+        cfg = self.config
+        result = {"model": self.version, "revision": store.revision}
+        idx = self.index(store, graph)
+        g = idx.g
+        query_images = [d for a in current.get("user_images", [])
+                        if (d := store.get("image_cache", a["id"]) or store.get("query_image", a["id"]))
+                        and d.get("vector") is not None]
+        seeds, hyps, visual = self.seeds(idx, match, query_images)
+        if not seeds:
+            return {**result, "status": "no_seeds", "seconds": round(time.perf_counter() - start, 3)}
+        text = query_text(current["user"], [d.get("caption", "") for d in query_images])
+        qvec = self.clip.text([text])[0]
+        found, best, views = set(), {}, hypothesis_views(seeds, hyps, cfg["hyp_k"])
+        for view in views:
+            _, nodes, hops = ball(g.adj, view, cfg["radius"], cfg["L"])
+            table, seq = idx.nodes.table(nodes)
+            scores = Engine(table, seq, cfg, self.device).score(self.model, np.arange(len(nodes)), hops, qvec)
+            full = np.full(g.n_nodes, -np.inf)
+            full[nodes] = scores
+            found |= Searcher(g.adj, full, cfg["tau"]).search(view, max_hops=cfg["radius"])
+            for v, s in zip(nodes.tolist(), scores.tolist()):
+                best[v] = max(best.get(v, 0.0), s)
+        # A turn's weight is the summed score of the community nodes that stand for it.
+        weight = {}
+        for v in found:
+            for t in g.node_turns(v):
+                if t in g.turns and g.turns[t]["ordinal"] < current["ordinal"]:
+                    weight[t] = weight.get(t, 0.0) + best[v]
+        chosen = sorted(weight, key=lambda t: (-weight[t], g.turns[t]["ordinal"]))[:cfg["max_turns"]]
+        return {**result, "status": "ok", "query_text": text, "tau": cfg["tau"],
+                "seeds": [g.ref(v) for v in seeds], "visual_seeds": [g.ref(v) for v in visual],
+                "hypotheses": [[g.ref(v) for v in view] for view in views],
+                "community": [{**g.ref(v), "score": round(best[v], 4)}
+                              for v in sorted(found, key=lambda v: (-best[v], v))],
+                "turns": [{"turn_id": t, "weight": round(weight[t], 4)}
+                          for t in sorted(chosen, key=lambda t: g.turns[t]["ordinal"])],
+                "seconds": round(time.perf_counter() - start, 3)}
