@@ -1,0 +1,4 @@
+[submodule "third_party/SimpleMem"]
+	path = third_party/SimpleMem
+	url = https://github.com/aiming-lab/SimpleMem.git
+	branch = main
