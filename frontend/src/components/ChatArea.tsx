@@ -13,8 +13,13 @@ export function ChatArea({
   onClear,
   onToggleSidebar,
   memoryName, statusText, error, updating,
+  agentName = "Mira", allowImages = true, headerNote, emptyHint,
 }: {
   updating?: boolean;
+  agentName?: string;
+  allowImages?: boolean;
+  headerNote?: string;
+  emptyHint?: string;
   messages: ChatMessage[];
   streamedText: string;
   busy: boolean;
@@ -92,12 +97,13 @@ export function ChatArea({
         </button>
         <div className="flex items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal">
-            M
+            {agentName.slice(0, 1)}
           </span>
           <div className="leading-tight">
-            <div className="text-[14px] font-medium text-[#23262E]">Mira</div>
+            <div className="text-[14px] font-medium text-[#23262E]">{agentName}</div>
           </div>
         </div>
+        {headerNote && !updating && <span className="ml-auto rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]">{headerNote}</span>}
         {updating && <span role="status" className="ml-auto flex items-center gap-1.5 rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
       </header>
 
@@ -105,8 +111,8 @@ export function ChatArea({
       <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto scroll-paper px-5 py-6 md:px-6">
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            <span className="text-[13px] text-[#8B897D]">{memoryName ? "Ask Mira about this memory." : "Open a memory under Import to start asking."}</span>
-            <span className="font-mono text-[11px] text-[#A8A596]">Answers are retrieved from the memory and the exchange is saved to it.</span>
+            <span className="text-[13px] text-[#8B897D]">{memoryName ? `Ask ${agentName} about this memory.` : "Open a memory under Import to start asking."}</span>
+            <span className="font-mono text-[11px] text-[#A8A596]">{emptyHint ?? "Answers are retrieved from the memory and the exchange is saved to it."}</span>
           </div>
         ) : (
           <>
@@ -116,12 +122,13 @@ export function ChatArea({
                 message={m}
                 streamedText={streamedText}
                 onHoverEvidence={onHoverEvidence}
+                agentName={agentName}
               />
             ))}
             {busy && messages[messages.length - 1]?.role === "user" && (
               <div className="flex items-start gap-2.5">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal">
-                  M
+                  {agentName.slice(0, 1)}
                 </span>
                 <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#8B897D]">
                   {statusText || "retrieving memories…"}
@@ -144,9 +151,9 @@ export function ChatArea({
         </div>)}</div>}
         <form onSubmit={submit} className="flex items-end gap-3">
           <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(e.target.files)} className="hidden" />
-          <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-paper focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
+          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-paper focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
-          </button>
+          </button>}
           <label htmlFor="chat-input" className="sr-only">
             Message
           </label>
@@ -155,7 +162,7 @@ export function ChatArea({
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             disabled={busy}
-            placeholder={busy ? statusText || "Mira is thinking…" : memoryName ? "Ask about this memory…" : "Open a memory under Import first"}
+            placeholder={busy ? statusText || `${agentName} is thinking…` : memoryName ? "Ask about this memory…" : "Open a memory under Import first"}
             className="h-11 min-w-0 flex-1 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#23262E] placeholder:text-[#A8A596] focus:outline-none focus:ring-2 focus:ring-signal/60 disabled:opacity-60"
             autoComplete="off"
           />

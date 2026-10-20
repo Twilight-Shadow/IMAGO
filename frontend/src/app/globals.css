@@ -93,11 +93,25 @@ body {
   animation: caretBlink 0.8s step-end infinite;
 }
 
+/* Progress of an operation whose length is unknown */
+@keyframes progressMoving {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(300%);
+  }
+}
+.progress-moving {
+  animation: progressMoving 1.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .msg-enter,
   .step-live-dot,
   .flash-row,
-  .stream-caret {
+  .stream-caret,
+  .progress-moving {
     animation: none;
   }
 }

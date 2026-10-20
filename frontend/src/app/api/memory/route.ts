@@ -1,44 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { spawn } from "node:child_process";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { bridge as run, response, root, type BridgeResult } from "@/lib/bridge";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-const root = path.resolve(process.cwd(), "..");
 const incoming = path.join(root, "runs", "console-memories", "incoming");
 const limit = 512 * 1024 * 1024;
-
-type BridgeResult = { ok: boolean; data?: unknown; error?: string; status?: number };
-
-async function bridge(request: Record<string, unknown>): Promise<BridgeResult> {
-  return new Promise((resolve, reject) => {
-    const process = spawn(path.join(root, ".venv", "bin", "python"), ["-m", "mira_mem.web_memory"], {
-      cwd: root, env: { ...global.process.env, PYTHONPATH: path.join(root, "src") }, stdio: ["pipe", "pipe", "pipe"],
-    });
-    let output = "";
-    let error = "";
-    const timer = setTimeout(() => { process.kill(); reject(new Error("Memory operation timed out. Reload to check its saved state before retrying.")); }, 180000);
-    process.stdout.on("data", (chunk) => {
-      output += chunk.toString();
-      if (output.length > 64 * 1024 * 1024) { process.kill(); reject(new Error("Memory response is too large")); }
-    });
-    process.stderr.on("data", (chunk) => { error = (error + chunk.toString()).slice(-2000); });
-    process.on("error", (cause) => { clearTimeout(timer); reject(cause); });
-    process.on("close", (code) => {
-      clearTimeout(timer);
-      if (code !== 0) { console.error("Memory bridge exited", code, error); reject(new Error("Memory service could not complete the operation")); return; }
-      try { resolve(JSON.parse(output)); } catch { reject(new Error("Memory service returned an invalid response")); }
-    });
-    process.stdin.end(JSON.stringify(request));
-  });
-}
-
-function response(result: BridgeResult) {
-  return NextResponse.json(result, { status: result.ok ? 200 : result.status ?? 500, headers: { "Cache-Control": "no-store" } });
-}
+const bridge = (request: Record<string, unknown>): Promise<BridgeResult> => run("mira_mem.web_memory", request);
 
 export async function GET(request: NextRequest) {
   try {

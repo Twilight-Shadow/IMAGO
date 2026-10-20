@@ -21,7 +21,7 @@ function Dot({ status }: { status: StepState["status"] }) {
   );
 }
 
-function StepRow({
+export function StepRow({
   label,
   state,
 }: {
@@ -41,15 +41,6 @@ function StepRow({
           {state.status === "skipped" && <span className="text-mist/50">skipped</span>}
         </span>
       </div>
-      {state.detail && state.status !== "skipped" && state.status !== "pending" && (
-        <p
-          className={`mt-0.5 font-mono text-[10px] leading-relaxed ${
-            state.status === "active" ? "text-signal/90" : "text-mist/60"
-          }`}
-        >
-          {state.detail}
-        </p>
-      )}
     </div>
   );
 }

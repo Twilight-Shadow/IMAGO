@@ -1,12 +1,16 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { jobRunning, memoryGet, memoryPost, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { isoDate, jobRunning, memoryGet, memoryPost, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { upload } from "@/lib/upload";
+import { Progress } from "./Progress";
 
 const control = "w-full rounded-lg border border-[#34435B] bg-[#101827] px-3 py-2 text-[12px] text-[#DDE6F4] outline-none focus:border-[#88AEDD]";
 
-export function ImportPanel({ memory, onSelect, onJob }: {
+export function ImportPanel({ memory, opening, onSelect, onJob }: {
   memory: SavedMemory | null;
+  /** The memory being opened */
+  opening: string | null;
   onSelect: (memory: SavedMemory | null) => Promise<void>;
   onJob: (job: MemoryJob) => void;
 }) {
@@ -16,6 +20,7 @@ export function ImportPanel({ memory, onSelect, onJob }: {
   const [fallbackDate, setFallbackDate] = useState("");
   const [saved, setSaved] = useState<SavedMemory[]>([]);
   const [busy, setBusy] = useState(false);
+  const [uploaded, setUploaded] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const refresh = useCallback(async () => setSaved(await memoryGet<SavedMemory[]>("list")), []);
@@ -24,18 +29,20 @@ export function ImportPanel({ memory, onSelect, onJob }: {
 
   async function importFile() {
     if (!file) return;
-    setBusy(true); setError(""); setNotice("");
+    if (mode === "history" && fallbackDate && !isoDate(fallbackDate)) { setError("Enter the date as YYYY-MM-DD, e.g. 2026-10-16."); return; }
+    setBusy(true); setUploaded(0); setError(""); setNotice("");
     try {
       const form = new FormData();
       form.set("op", mode === "memory" ? "import-memory" : "import-history");
       form.set("file", file); form.set("name", name.trim() || file.name);
       if (fallbackDate) form.set("date", fallbackDate);
-      const result = await memoryPost<SavedMemory>(form);
+      const result = await upload<SavedMemory>("/api/memory", form, setUploaded);
+      setUploaded(null);
       await refresh(); await onSelect(result);
       setFile(null); setName("");
       setNotice(mode === "memory" ? "Memory imported. Open Memory Architecture to inspect or revise it." : "History uploaded. Start replay below to construct its memory.");
     } catch (e) { setError(e instanceof Error ? e.message : "Import failed"); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setUploaded(null); }
   }
 
   async function replay() {
@@ -75,11 +82,12 @@ export function ImportPanel({ memory, onSelect, onJob }: {
       </label>
       <label className="block text-[10px] text-mist">Memory name<input value={name} maxLength={160} onChange={(e) => setName(e.target.value)} placeholder="Name this memory" className={`${control} mt-1`} /></label>
       {mode === "history" && <>
-        <label className="block text-[10px] text-mist">Date for rounds without timestamps (optional)<input type="date" value={fallbackDate} onChange={(e) => setFallbackDate(e.target.value)} className={`${control} mt-1 [color-scheme:dark]`} /></label>
+        <label className="block text-[10px] text-mist">Date for rounds without timestamps (optional)<input value={fallbackDate} onChange={(e) => setFallbackDate(e.target.value.trim())} placeholder="YYYY-MM-DD" inputMode="numeric" maxLength={10} className={`${control} mt-1`} /></label>
         <p className="text-[10px] leading-relaxed text-[#8DA2C0]">Accepts MemGallery JSON or a turns array with user, assistant and date. Include image files in a ZIP.</p>
         <button type="button" onClick={example} className="text-[11px] text-[#9AC0F2] underline underline-offset-4">Download example history</button>
       </>}
       {mode === "memory" && <p className="text-[10px] leading-relaxed text-[#8DA2C0]">An exported ZIP includes image assets. A database alone needs its original image files to remain available.</p>}
+      {uploaded !== null && <Progress label={uploaded < 1 ? `Uploading ${Math.round(uploaded * 100)}%` : "Importing…"} value={uploaded < 1 ? uploaded : null} />}
       <button type="button" disabled={!file || busy || running} onClick={importFile} className="w-full rounded-lg bg-[#8EB5EF] px-3 py-2.5 text-[12px] font-semibold text-[#10203A] hover:bg-[#ACCDFB] disabled:opacity-40">{busy ? "Importing…" : mode === "memory" ? "Import Memory" : "Import Chat History"}</button>
     </div>
 
@@ -91,9 +99,9 @@ export function ImportPanel({ memory, onSelect, onJob }: {
       <h3 className="mt-1 break-all text-[13px] font-medium text-[#E5ECF7]">{memory.name}</h3>
       <p className="mt-2 text-[10px] text-[#9DB1CC]">{memory.counts?.turn ?? 0} stored rounds · {memory.counts?.entity ?? 0} entities · revision {memory.revision ?? 0}</p>
       {memory.total_turns != null && <p className="mt-1 text-[10px] text-[#9DB1CC]">{memory.total_turns} imported rounds · {memory.total_images ?? 0} images</p>}
-      {memory.job && <div className="mt-3" aria-live="polite">
-        <div className="mb-2 flex justify-between gap-2 text-[11px] text-[#C4D4EA]"><span>{memory.job.phase}</span>{memory.job.total > 0 && <span>{memory.job.completed}/{memory.job.total}</span>}</div>
-        <div className="h-1.5 overflow-hidden rounded bg-[#324460]"><div className={`h-full bg-[#81C9B3] ${running ? "step-live-dot" : ""}`} style={{ width: `${memory.job.status === "completed" ? 100 : memory.job.total ? (memory.job.completed / memory.job.total) * 100 : 4}%` }} /></div>
+      {memory.job?.action === "replay" && <div className="mt-3" aria-live="polite">
+        <Progress label={memory.job.phase} detail={memory.job.total > 0 ? `${memory.job.completed}/${memory.job.total}` : undefined}
+          value={memory.job.status === "completed" ? 1 : memory.job.total ? memory.job.completed / memory.job.total : running ? null : 0} />
         {memory.job.error && <p className="mt-2 text-[11px] leading-relaxed text-red-200">{memory.job.error}</p>}
       </div>}
       {memory.source === "history" && memory.status !== "ready" && <button type="button" disabled={busy || running} onClick={replay} className="mt-3 w-full rounded-lg bg-[#7CC9B2] px-3 py-2 text-[12px] font-semibold text-[#102820] disabled:opacity-40">{running ? "Replay in progress…" : memory.job?.status === "failed" ? "Resume replay" : "Start replay"}</button>}
@@ -102,10 +110,11 @@ export function ImportPanel({ memory, onSelect, onJob }: {
     <div className="border-t border-ink-line pt-3">
       <div className="mb-2 flex items-center justify-between"><h3 className="text-[12px] text-[#CFDCEE]">Your memories</h3><button type="button" onClick={() => refresh().catch((e) => setError(e.message))} className="text-[10px] text-mist">Refresh</button></div>
       {saved.length === 0 && <p className="text-[11px] text-mist">Imported memories will appear here.</p>}
-      <div className="space-y-1.5">{saved.map((item) => <button key={item.id} type="button" disabled={busy || running} onClick={() => onSelect(item).catch((e) => setError(e.message))} className={`w-full rounded-lg border p-2.5 text-left disabled:opacity-50 ${item.id === memory?.id ? "border-[#6F94C6] bg-[#20304A]" : "border-ink-line hover:bg-ink-800"}`}>
+      <div className="space-y-1.5">{saved.map((item) => <button key={item.id} type="button" disabled={busy || running || !!opening} onClick={() => onSelect(item).catch((e) => setError(e.message))} className={`w-full rounded-lg border p-2.5 text-left disabled:opacity-50 ${item.id === memory?.id ? "border-[#6F94C6] bg-[#20304A]" : "border-ink-line hover:bg-ink-800"}`}>
         <span className="block truncate text-[12px] text-[#CCD9EC]">{item.name}</span><span className="mt-1 block text-[10px] text-mist">{item.counts?.entity ?? 0} entities · {item.counts?.episode ?? 0} episodes · {item.status.replaceAll("_", " ")}</span>
+        {opening === item.id && <Progress className="mt-2" label="Opening…" value={null} />}
       </button>)}</div>
-      {memory && <button type="button" disabled={running} onClick={() => onSelect(null).catch((e) => setError(e.message))} className="mt-3 text-[10px] text-mist underline underline-offset-4">Return to sample overview</button>}
+      {memory && <button type="button" disabled={running || !!opening} onClick={() => onSelect(null).catch((e) => setError(e.message))} className="mt-3 text-[10px] text-mist underline underline-offset-4 disabled:opacity-50">Close memory</button>}
     </div>
   </div>;
 }

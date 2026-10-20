@@ -89,6 +89,5 @@ export function GraphViewport({ children, width, height, expanded = false, reset
       <button type="button" onClick={() => setTransform(home())} className="ml-1 border-l border-[#3B4D68] px-2 text-[10px] text-[#9CB5D8]">Reset view</button>
       {focus && <button type="button" onClick={locate} className="border-l border-[#3B4D68] px-2 text-[10px] text-[#B9D4F5]">Locate selection</button>}
     </div>
-    <span className="pointer-events-none absolute right-3 top-3 rounded bg-[#0C1422]/80 px-2 py-1 text-[9px] text-[#8FA6C5]">Drag to pan · scroll to zoom</span>
   </div>;
 }

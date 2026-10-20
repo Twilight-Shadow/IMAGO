@@ -36,13 +36,13 @@ function Rich({ text }: { text: string }) {
   return <div className="space-y-2">{blocks}</div>;
 }
 
-function AgentAvatar() {
+function AgentAvatar({ initial }: { initial: string }) {
   return (
     <span
       className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal"
       aria-hidden
     >
-      M
+      {initial}
     </span>
   );
 }
@@ -94,10 +94,12 @@ export function MessageBubble({
   message,
   streamedText,
   onHoverEvidence,
+  agentName = "Mira",
 }: {
   message: ChatMessage;
   streamedText?: string;
   onHoverEvidence: (id: string | null) => void;
+  agentName?: string;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   if (message.role === "user") {
@@ -127,7 +129,7 @@ export function MessageBubble({
   return (
     <div className="msg-enter flex flex-col items-start">
       <div className="flex w-full min-w-0 items-start gap-2.5">
-        <AgentAvatar />
+        <AgentAvatar initial={agentName.slice(0, 1)} />
         <div className="min-w-0 max-w-[76%]">
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
             {message.streaming ? text : <Rich text={text} />}
@@ -139,7 +141,7 @@ export function MessageBubble({
           </div>
         </div>
       </div>
-      <div className="mt-1 pl-10 font-mono text-[10px] text-[#9A988C]">Mira · {message.time}</div>
+      <div className="mt-1 pl-10 font-mono text-[10px] text-[#9A988C]">{agentName} · {message.time}</div>
     </div>
   );
 }

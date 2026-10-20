@@ -5,7 +5,7 @@ The submodule stays unmodified. Omni-SimpleMem builds its own encoders and API c
   text embeddings   MIRA's API model (Settings.text_embedding_model, 1024-d), via mira_mem.text_embedding
   image embeddings  MIRA's Long-CLIP-B (512-d), through mira_mem.embedding (same preprocessing and cache)
   chat models       the llm.json model through its OpenAI-compatible endpoint, with MIRA's thinking setting
-Retrieval and memory settings are Omni-SimpleMem's own Mem-Gallery configuration.
+Memory settings are Omni-SimpleMem's own Mem-Gallery configuration; every retrieval returns at most TOP_K items.
 """
 import json
 import sqlite3
@@ -19,7 +19,9 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 OMNI_SOURCE = ROOT / "third_party/SimpleMem/OmniSimpleMem"
+TOP_K = 5
 _ORIGINALS = {}
+_OPENING = threading.Lock()
 
 
 def ensure_importable():
@@ -130,6 +132,7 @@ def omni_config(models, llm_config=ROOT / "llm.json"):
     config.embedding.embedding_dim = models.text_dim
     config.embedding.visual_embedding_model = config.entropy_trigger.visual_model_name = models.clip.version
     config.embedding.visual_embedding_dim = models.image_dim
+    config.retrieval.default_top_k = config.retrieval.max_expanded_items = TOP_K
     return config
 
 
@@ -137,12 +140,18 @@ def install(models, thinking=None):
     """Route Omni-SimpleMem's encoders and chat requests to MIRA-MEM's models (process-wide)."""
     ensure_importable()
     from openai.resources.chat.completions import Completions
+    from omni_memory.knowledge.graph_retriever import GraphRetriever
+    from omni_memory.parametric.parametric_store import ParametricMemoryStore
     from omni_memory.processors.image_processor import ImageProcessor
+    from omni_memory.retrieval.bm25_store import BM25Store
+    from omni_memory.retrieval.query_processor import QueryProcessor
     from omni_memory.triggers.visual_trigger import VisualEntropyTrigger
     from omni_memory.utils.embedding import EmbeddingService
     from mira_mem.config import Settings
     thinking = Settings().enable_thinking if thinking is None else thinking
-    create = _ORIGINALS.get((Completions, "create"), Completions.create)
+    original = lambda owner, name: _ORIGINALS.get((owner, name), getattr(owner, name))
+    create, strategy = original(Completions, "create"), original(QueryProcessor, "determine_retrieval_strategy")
+    keywords, graph, recall = original(BM25Store, "search"), original(GraphRetriever, "retrieve"), original(ParametricMemoryStore, "recall")
 
     def chat(self, *args, **kwargs):
         if str(kwargs.get("model", "")).lower().startswith("qwen"):
@@ -155,6 +164,17 @@ def install(models, thinking=None):
     def load_clip(self):
         self._clip_model = None                        # Omni-SimpleMem's own CLIP is never loaded
 
+    def retrieve_graph(self, query, max_entities=TOP_K, max_hops=2, include_subgraph=False):
+        # Omni-SimpleMem keeps twice max_entities related entities; keep TOP_K, with the relations between kept ones.
+        result = graph(self, query, min(max_entities, TOP_K), max_hops, include_subgraph)
+        result.related_entities = result.related_entities[:TOP_K]
+        kept = {e.entity_id for e in result.entities} | {e.entity_id for e, _, _ in result.related_entities}
+        result.relations = [r for r in result.relations if r.subject_id in kept and r.object_id in kept]
+        result.mau_ids = list({*(m for e in result.entities for m in e.source_mau_ids),
+                               *(m for e, _, _ in result.related_entities for m in e.source_mau_ids),
+                               *(m for r in result.relations for m in r.source_mau_ids)})
+        return result
+
     patches = {
         (EmbeddingService, "embed_text"): lambda self, text: models.texts([text])[0],
         (EmbeddingService, "embed_texts_batch"): lambda self, texts: models.texts(texts),
@@ -164,6 +184,11 @@ def install(models, thinking=None):
         (VisualEntropyTrigger, "_extract_embedding"): lambda self, image: models.images([image])[0],
         (ImageProcessor, "_load_clip"): load_clip,
         (Completions, "create"): chat,
+        # Retrieval sizes: Omni-SimpleMem takes 5, 10 or 20 dense hits by query type and at least 10 BM25 hits.
+        (QueryProcessor, "determine_retrieval_strategy"): lambda self, parsed: {**strategy(self, parsed), "top_k": TOP_K},
+        (BM25Store, "search"): lambda self, query, top_k=TOP_K, tags_filter=None, mau_store=None: keywords(self, query, min(top_k, TOP_K), tags_filter, mau_store),
+        (GraphRetriever, "retrieve"): retrieve_graph,
+        (ParametricMemoryStore, "recall"): lambda self, query, top_k=TOP_K: recall(self, query, TOP_K),
     }
     for (owner, name), replacement in patches.items():
         _ORIGINALS.setdefault((owner, name), getattr(owner, name))
@@ -179,5 +204,14 @@ def uninstall():
 def open_memory(data_dir, models, llm_config=ROOT / "llm.json"):
     """An Omni-SimpleMem memory stored in data_dir, running on MIRA-MEM's models."""
     install(models)
-    from omni_memory.orchestrator import OmniMemoryOrchestrator
-    return OmniMemoryOrchestrator(config=omni_config(models, llm_config), data_dir=str(data_dir))
+    import omni_memory.orchestrator as orchestration
+    from omni_memory.knowledge.knowledge_graph import KnowledgeGraph
+    graph_dir = Path(data_dir) / "index" / "knowledge_graph"
+    # The orchestrator creates its knowledge graph under ./omni_memory_data, shared by every memory opened
+    # from the same working directory (and loaded from there on start); keep it inside data_dir instead.
+    with _OPENING:
+        orchestration.KnowledgeGraph = lambda: KnowledgeGraph(storage_path=str(graph_dir))
+        try:
+            return orchestration.OmniMemoryOrchestrator(config=omni_config(models, llm_config), data_dir=str(data_dir))
+        finally:
+            orchestration.KnowledgeGraph = KnowledgeGraph

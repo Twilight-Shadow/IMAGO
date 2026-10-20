@@ -44,4 +44,11 @@ export function memoryAsset(memoryId: string, imageId: string, cropId?: string) 
   return `/api/memory?${new URLSearchParams({ op: "asset", memory_id: memoryId, image_id: imageId, ...(cropId ? { crop_id: cropId } : {}) })}`;
 }
 
-export const jobRunning = (job?: MemoryJob | null) => !!job && (job.status === "queued" || job.status === "running");
+/** A real calendar date written as YYYY-MM-DD. */
+export function isoDate(value: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(value + "T00:00:00Z");
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+export const jobRunning = (job?: { status: string } | null) => !!job && (job.status === "queued" || job.status === "running");

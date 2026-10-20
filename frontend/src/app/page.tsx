@@ -6,7 +6,8 @@ import { ChatArea } from "@/components/ChatArea";
 import { jobRunning, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
-import { ChatMessage, ChatImage, LAYERS, LAYER_ORDER, MemoryLayer } from "@/lib/mock";
+import { ChatMessage, ChatImage } from "@/lib/mock";
+import { useOmni } from "@/lib/use-omni";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -32,14 +33,13 @@ export default function Home() {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [askJob, setAskJob] = useState<MemoryJob | null>(null);
   const [evidence, setEvidence] = useState<RetrievalEvidence | null>(null);
-  const [layers] = useState<MemoryLayer[]>(LAYER_ORDER.map((id) => LAYERS[id]));
   const [hoveredEvidence, setHoveredEvidence] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [snapshot, setSnapshot] = useState<MemorySnapshot | null>(null);
   const [dirty, setDirty] = useState(false);
   const [memoryError, setMemoryError] = useState("");
-  const [selectingMemory, setSelectingMemory] = useState(false);
+  const [openingId, setOpeningId] = useState<string | null>(null);
   const selectionVersion = useRef(0);
   const currentId = useRef<string | null>(null);
   const awaited = useRef<string | null>(null);
@@ -48,6 +48,7 @@ export default function Home() {
   const releaseChatImages = useCallback(() => { chatImageUrls.current.forEach((url) => URL.revokeObjectURL(url)); chatImageUrls.current.clear(); }, []);
   useEffect(() => releaseChatImages, [releaseChatImages]);
   const pipeline = pipelineFromJob(askJob);
+  const omni = useOmni();
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
@@ -72,25 +73,24 @@ export default function Home() {
 
   const selectMemory = useCallback(async (memory: SavedMemory | null) => {
     const version = ++selectionVersion.current;
-    setSelectingMemory(true);
+    setOpeningId(memory?.id ?? null);
     try {
       const loaded = memory ? await memoryGet<MemorySnapshot>("graph", { memory_id: memory.id }) : null;
       if (version !== selectionVersion.current) return;
       currentId.current = memory?.id ?? null;
       setSnapshot(loaded); setDirty(false); setMemoryError("");
       releaseChatImages();
-      // Show the memory's latest console exchange again after a reload.
+      // A memory opens with an empty conversation; only a question still being answered is shown again.
       const job = loaded?.memory.job;
-      const last = job?.action === "ask" ? job : null;
-      awaited.current = last && jobRunning(last) ? last.id : null;
+      const last = job?.action === "ask" && jobRunning(job) ? job : null;
+      awaited.current = last?.id ?? null;
       answered.current = last?.result?.answer != null ? last.id : null;
       setAskJob(last); setEvidence(last?.result?.evidence ?? null);
       setMessages(last?.question != null ? [{ id: nextId(), role: "user", text: last.question, time: "",
         images: [] }, ...(last.result?.answer != null ? [answerMessage(last, last.result?.evidence)] : [])] : []);
-      if (memory) localStorage.setItem("mira-memory-id", memory.id); else localStorage.removeItem("mira-memory-id");
       // Warm the resident model service so the first question does not wait for model loading.
       if (memory) memoryGet("service").catch(() => {});
-    } finally { if (version === selectionVersion.current) setSelectingMemory(false); }
+    } finally { if (version === selectionVersion.current) setOpeningId(null); }
   }, [releaseChatImages]);
   const refreshMemory = useCallback(async () => {
     const id = currentId.current;
@@ -98,13 +98,6 @@ export default function Home() {
     const loaded = await memoryGet<MemorySnapshot>("graph", { memory_id: id });
     if (currentId.current === id) setSnapshot(loaded);
   }, []);
-  useEffect(() => {
-    const saved = localStorage.getItem("mira-memory-id");
-    if (saved) memoryGet<SavedMemory[]>("list").then((items) => {
-      const memory = items.find((m) => m.id === saved);
-      if (memory && !currentId.current) return selectMemory(memory);
-    }).catch((e) => setMemoryError(e.message));
-  }, [selectMemory]);
   const jobId = snapshot?.memory.job?.id;
   const working = jobRunning(snapshot?.memory.job);
   // Closed topic caches are committed in the background; the conversation stays usable meanwhile.
@@ -182,17 +175,16 @@ export default function Home() {
 
   return (
     <main className="flex h-dvh overflow-hidden">
-      {method === "MIRA-MEM" && selectingMemory && <div role="status" className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1421]/45 backdrop-blur-sm"><div className="rounded-xl border border-[#4A6384] bg-[#162236] px-6 py-4 text-[13px] text-[#DCE8F9]">Opening memory…</div></div>}
       {/* Desktop: permanent sidebar (3 : 7 split) */}
       <div className="hidden w-[30%] min-w-[420px] shrink-0 border-r border-ink-line md:block">
         <Sidebar
           method={method} onMethodChange={changeMethod}
-          layers={layers}
           pipeline={pipeline}
           hoveredEvidence={hoveredEvidence}
           onHoverEvidence={setHoveredEvidence}
-          flashLayer={null} evidence={evidence}
+          evidence={evidence} opening={openingId}
           snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
+          omni={omni}
         />
       </div>
 
@@ -207,12 +199,12 @@ export default function Home() {
           <div className="absolute inset-y-0 left-0 w-[88%] max-w-[400px] border-r border-ink-line shadow-2xl">
             <Sidebar
               method={method} onMethodChange={changeMethod}
-              layers={layers}
-              pipeline={pipeline}
+                  pipeline={pipeline}
               hoveredEvidence={hoveredEvidence}
               onHoverEvidence={setHoveredEvidence}
-              flashLayer={null} evidence={evidence}
+              evidence={evidence} opening={openingId}
               snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
+              omni={omni}
             />
           </div>
         </div>
@@ -234,7 +226,24 @@ export default function Home() {
         onToggleSidebar={() => setSidebarOpen(true)}
       />
       </div>
-      {method === "Omni-SimpleMem" && <section aria-label="Omni-SimpleMem workspace" className="h-full min-w-0 flex-1 bg-paper" />}
+      {method === "Omni-SimpleMem" && <section aria-label="Omni-SimpleMem conversation" className="flex h-full min-w-0 flex-1">
+        <ChatArea
+          agentName="Omni"
+          messages={omni.messages}
+          streamedText=""
+          busy={omni.busy}
+          memoryName={omni.structure?.memory.name}
+          statusText={omni.status}
+          error={omni.error}
+          updating={omni.updating}
+          emptyHint="Answers are retrieved by Omni-SimpleMem, and each exchange is offered to the memory."
+          allowImages={false}
+          onHoverEvidence={omni.setHovered}
+          onSend={omni.ask}
+          onClear={omni.clear}
+          onToggleSidebar={() => setSidebarOpen(true)}
+        />
+      </section>}
     </main>
   );
 }
