@@ -40,7 +40,7 @@ export type MemoryScene = {
 
 export const recordKey = (s: RecordSelection) => `${s.kind}:${s.id}:${s.cropId ?? ""}`;
 type Graph = MemorySnapshot["graph"];
-const EPISODE_COLORS = ["#96C880", "#8AB4ED", "#BC9ADB"];
+const EPISODE_COLORS = ["#519633", "#156CE3", "#7E34C1"];
 const GOLDEN = Math.PI * (3 - Math.sqrt(5));
 const byId = (a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id);
 
@@ -76,7 +76,7 @@ const pull = (main: Uint8Array, i: number, hub: number) => i === hub ? HUB_GRAVI
 const busiest = (neighbours: number[][]) => neighbours.reduce((best, list, i) => list.length > neighbours[best].length ? i : best, 0);
 
 const factEdge = (fact: FactRecord, a: Point, b: Point): SceneEdge => ({
-  key: "fact-" + fact.id, a, b, color: "#8399B7", arrow: true, fact,
+  key: "fact-" + fact.id, a, b, color: "#3B587F", arrow: true, fact,
   ends: [recordKey({ kind: "fact", id: fact.id }), recordKey({ kind: "entity", id: fact.subject_id }), recordKey({ kind: "entity", id: fact.object_id })],
 });
 
@@ -98,7 +98,7 @@ const spread = (k: number) => MEMBER_SPACING * Math.sqrt(k + 0.5);
 // A vertex bound by this many episodes or more (the user, the assistant, recurring pets or pronouns) is drawn inside
 // each of them; one point shared by so many would stretch all their outlines across the canvas.
 const COPY_FROM = 6;
-const ENTITY_COLOR = "#BDD2EF", SHARED_COLOR = "#E1ECFB", COPY_COLOR = "#C9B6F2";
+const ENTITY_COLOR = "#4C8AE1", SHARED_COLOR = "#68A4F4", COPY_COLOR = "#753FE9";
 type Group = { episode: EpisodeRecord; color: string; points: Point[] };
 
 /** Lays out episodes as hyperedges over their entities. Each episode gathers its vertices; a vertex bound by a few
@@ -175,7 +175,7 @@ function knowledgeGraph(graph: Graph): MemoryScene {
     const g = pull(main, i, hub);
     return { ...seedPosition(rank[i], 20), r: 24, charge: -90, sx: g, sy: g };
   }), links, { iterations: 180 });
-  const nodes: SceneNode[] = entities.map((e, i) => ({ ...at[i], key: "tkg-" + e.id, label: e.name, color: "#88D3BC", selection: { kind: "entity", id: e.id } }));
+  const nodes: SceneNode[] = entities.map((e, i) => ({ ...at[i], key: "tkg-" + e.id, label: e.name, color: "#30AB86", selection: { kind: "entity", id: e.id } }));
   const edges = graph.fact.flatMap((fact) => {
     const a = slot.get(fact.subject_id), b = slot.get(fact.object_id);
     return a == null || b == null ? [] : [factEdge(fact, at[a], at[b])];
@@ -204,10 +204,10 @@ function imageForest(graph: Graph): MemoryScene {
     const treeWidth = Math.max(300, leaf * 120 + 80);
     if (left > 60 && left + treeWidth > 3600) { left = 60; top += rowHeight + 180; rowHeight = 0; }
     const at = (id: string) => { const p = tree.get(id)!; return { x: p.x + left, y: p.y + top }; };
-    nodes.push({ ...at(image.root_id), key: "image-" + image.id, label: image.caption || image.id, color: "#ECC17E", selection: { kind: "image", id: image.id } });
+    nodes.push({ ...at(image.root_id), key: "image-" + image.id, label: image.caption || image.id, color: "#D88B12", selection: { kind: "image", id: image.id } });
     for (const crop of image.crops) {
-      nodes.push({ ...at(crop.id), key: "crop-" + image.id + crop.id, label: crop.labels.join(", "), color: "#D4A85E", selection: { kind: "crop", id: image.id, cropId: crop.id } });
-      edges.push({ key: "parent-" + image.id + crop.id, a: at(crop.parent_id), b: at(crop.id), color: "#A78E66", arrow: true });
+      nodes.push({ ...at(crop.id), key: "crop-" + image.id + crop.id, label: crop.labels.join(", "), color: "#96691D", selection: { kind: "crop", id: image.id, cropId: crop.id } });
+      edges.push({ key: "parent-" + image.id + crop.id, a: at(crop.parent_id), b: at(crop.id), color: "#7A6138", arrow: true });
     }
     rowHeight = Math.max(rowHeight, depthMax * 130 + 90);
     width = Math.max(width, left + treeWidth + 50);
@@ -292,14 +292,14 @@ function overview(snapshot: MemorySnapshot): MemoryScene {
     return { x: near.x + 40 * Math.cos(k * GOLDEN), y: near.y + 40 * Math.sin(k * GOLDEN), r: 12, charge: -60, ax: PLANE.width / 2, ay: PLANE.height / 2, sx: 0.01, sy: 0.02 };
   })], extra.map((id) => ({ a: slot.get(anchorOf.get(id)!)!, b: slot.get(id)!, length: 70 })), { iterations: 200 });
   extra.forEach((id) => entityAt.set(id, inside(spreadOut[slot.get(id)!])));
-  for (const [id, p] of entityAt) nodes.push(dot(project(1, p), "ov-tkg-" + id, names.get(id)!, "#88D3BC", { kind: "entity", id }));
-  for (const [id, points] of layout.positions) points.forEach((p, k) => edges.push({ key: `ov-same-${id}-${k}`, a: project(0, local(p)), b: project(1, entityAt.get(id)!), color: "#A9C2E4", dashed: true, alpha: .7, width: 1.2 }));
+  for (const [id, p] of entityAt) nodes.push(dot(project(1, p), "ov-tkg-" + id, names.get(id)!, "#30AB86", { kind: "entity", id }));
+  for (const [id, points] of layout.positions) points.forEach((p, k) => edges.push({ key: `ov-same-${id}-${k}`, a: project(0, local(p)), b: project(1, entityAt.get(id)!), color: "#3C7BD2", dashed: true, alpha: .7, width: 1.2 }));
   const pairs = new Set<string>();
   for (const fact of graph.fact) {
     const a = entityAt.get(fact.subject_id), b = entityAt.get(fact.object_id), pair = [fact.subject_id, fact.object_id].sort().join("|");
     if (!a || !b || fact.subject_id === fact.object_id || pairs.has(pair)) continue;
     pairs.add(pair);
-    edges.push({ key: "ov-fact-" + pair, a: project(1, a), b: project(1, b), color: "#8FD0C1", alpha: .85, width: 1.3 });
+    edges.push({ key: "ov-fact-" + pair, a: project(1, a), b: project(1, b), color: "#37A98E", alpha: .85, width: 1.3 });
   }
 
   // Plane 3: image trees (image, regions, objects) on a staggered grid; aligned images take the free spot nearest
@@ -319,19 +319,19 @@ function overview(snapshot: MemorySnapshot): MemoryScene {
     free.delete(k);
     const spot = spots[k], root = project(2, spot);
     imageAt.set(image.id, root);
-    nodes.push(dot(root, "ov-image-" + image.id, image.caption || image.id, "#ECC17E", { kind: "image", id: image.id }, 5.5, "square"));
+    nodes.push(dot(root, "ov-image-" + image.id, image.caption || image.id, "#D88B12", { kind: "image", id: image.id }, 5.5, "square"));
     const children = (parent: string) => image.crops.filter((crop) => crop.parent_id === parent);
     const regions = children(image.root_id).slice(0, 4);
     regions.forEach((crop, i) => {
       const at = { x: spot.x + (i - (regions.length - 1) / 2) * 24, y: spot.y + 32 }, p = project(2, at);
       regionAt.set(image.id + ":" + crop.id, p);
-      nodes.push(dot(p, "ov-crop-" + image.id + crop.id, crop.labels.join(", "), "#D4A85E", { kind: "crop", id: image.id, cropId: crop.id }, 3.5));
-      edges.push({ key: "ov-parent-" + image.id + crop.id, a: root, b: p, color: "#D8B377", alpha: .85, width: 1.1 });
+      nodes.push(dot(p, "ov-crop-" + image.id + crop.id, crop.labels.join(", "), "#96691D", { kind: "crop", id: image.id, cropId: crop.id }, 3.5));
+      edges.push({ key: "ov-parent-" + image.id + crop.id, a: root, b: p, color: "#AC7824", alpha: .85, width: 1.1 });
       const objects = children(crop.id).slice(0, 2);
       objects.forEach((object, j) => {
         const q = project(2, { x: at.x + (j - (objects.length - 1) / 2) * 11, y: at.y + 30 });
-        nodes.push(dot(q, "ov-crop-" + image.id + object.id, object.labels.join(", "), "#C99A55", { kind: "crop", id: image.id, cropId: object.id }, 2.5));
-        edges.push({ key: "ov-parent-" + image.id + object.id, a: p, b: q, color: "#D8B377", alpha: .7 });
+        nodes.push(dot(q, "ov-crop-" + image.id + object.id, object.labels.join(", "), "#906422", { kind: "crop", id: image.id, cropId: object.id }, 2.5));
+        edges.push({ key: "ov-parent-" + image.id + object.id, a: p, b: q, color: "#AC7824", alpha: .7 });
       });
     });
   }
@@ -340,14 +340,14 @@ function overview(snapshot: MemorySnapshot): MemoryScene {
     const from = entityAt.get(link.entity_id), to = regionAt.get(link.image_id + ":" + link.crop_id) ?? imageAt.get(link.image_id), pair = link.entity_id + "|" + link.image_id;
     if (!from || !to || joined.has(pair)) continue;
     joined.add(pair);
-    edges.push({ key: "ov-align-" + link.id, a: project(1, from), b: to, color: "#EBC27A", dashed: true, alpha: .75, width: 1.2 });
+    edges.push({ key: "ov-align-" + link.id, a: project(1, from), b: to, color: "#D38D13", dashed: true, alpha: .75, width: 1.2 });
   }
 
   const corners = (layer: number) => [project(layer, { x: 0, y: 0 }), project(layer, { x: PLANE.width, y: 0 }), project(layer, { x: PLANE.width, y: PLANE.height }), project(layer, { x: 0, y: PLANE.height })];
   const planes: ScenePlane[] = [
-    { view: "episodic", title: "Episodic hypergraph", color: "#8AB4ED", corners: corners(0) },
-    { view: "tkg", title: "Temporal KG", color: "#77CDB7", corners: corners(1) },
-    { view: "image", title: "MGIDT", color: "#E5B563", corners: corners(2) },
+    { view: "episodic", title: "Episodic hypergraph", color: "#156CE3", corners: corners(0) },
+    { view: "tkg", title: "Temporal KG", color: "#2B9A7D", corners: corners(1) },
+    { view: "image", title: "MGIDT", color: "#B67A13", corners: corners(2) },
   ];
   return { nodes, edges, hulls, planes, bounds: extent(planes.flatMap((plane) => plane.corners), 50), labelScale: 1 };
 }

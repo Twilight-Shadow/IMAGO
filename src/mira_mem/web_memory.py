@@ -31,6 +31,14 @@ CREATE TABLE calls(id INTEGER PRIMARY KEY, data TEXT NOT NULL);
 """
 
 
+def import_group(group):
+    if group is None:
+        return {}
+    if not isinstance(group, str) or not re.fullmatch(r"[a-f0-9]{32}", group):
+        raise ValueError("Invalid import group")
+    return {"group": group}
+
+
 class Conflict(ValueError):
     pass
 
@@ -277,12 +285,12 @@ class Repository:
                 raise Conflict("This memory is being updated; wait for the current job") from None
             yield
 
-    def create(self, name, source):
+    def create(self, name, source, **values):
         identifier = uuid.uuid4().hex
         directory = self.home / identifier
         directory.mkdir()
         dump(directory / "console.json", {"id": identifier, "name": str(name)[:160], "source": source,
-             "created_at": stamp(), "updated_at": stamp(), "status": "importing"})
+             "created_at": stamp(), "updated_at": stamp(), "status": "importing", **values})
         return identifier, directory
 
     def info(self, identifier):
@@ -319,7 +327,7 @@ class Repository:
                     results.append(info)
             except (ValueError, sqlite3.Error):
                 continue
-        return sorted(results, key=lambda r: r["updated_at"], reverse=True)
+        return sorted(results, key=lambda r: r["name"].lower())
 
     def import_memory(self, path, name, source="file"):
         path = Path(path)
@@ -359,8 +367,9 @@ class Repository:
             shutil.rmtree(directory)
             raise
 
-    def import_history(self, path, name, default_date=None):
-        identifier, directory = self.create(name, "history")
+    def import_history(self, path, name, default_date=None, group=None):
+        """group ties the memories one history import creates for each method of the console."""
+        identifier, directory = self.create(name, "history", **import_group(group))
         try:
             bundle = directory / "history"
             bundle.mkdir()
@@ -761,7 +770,7 @@ def main():
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
                 raise ValueError("Invalid upload location")
-            result = repo.import_memory(path, request["name"]) if op == "import-memory" else repo.import_history(path, request["name"], request.get("date"))
+            result = repo.import_memory(path, request["name"]) if op == "import-memory" else repo.import_history(path, request["name"], request.get("date"), request.get("group"))
         elif op == "graph":
             result = repo.graph(identifier)
         elif op == "record":

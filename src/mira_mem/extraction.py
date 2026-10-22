@@ -386,7 +386,7 @@ def validate_extraction(raw, turns, allowed, quote_sources=None, historical_grap
     fact_issues = [issue for issue in issues if issue["kind"] == "fact"]
     if fact_issues and not result["facts"]:
         # The reasons go into the retry prompt; without them the model repeats the same output.
-        # No rejected record is quoted: showing it made the model copy the invalid pattern (probe 2026-10-19).
+        # No rejected record is quoted: showing one makes the model copy the invalid pattern.
         reasons = Counter(issue["reason"] for issue in fact_issues)
         hint = ""
         if all(missing_endpoint(issue["record"]) for issue in fact_issues):

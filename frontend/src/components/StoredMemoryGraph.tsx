@@ -138,7 +138,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
     // Overview layers: tilted planes, back to front.
     for (const plane of current.planes) {
       ctx.beginPath(); plane.corners.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath();
-      ctx.globalAlpha = .55; ctx.fillStyle = "#16233A"; ctx.fill();
+      ctx.globalAlpha = .55; ctx.fillStyle = "#F3F4F6"; ctx.fill();
       ctx.globalAlpha = .75; ctx.strokeStyle = plane.color; ctx.lineWidth = 1.4 / t.scale; ctx.stroke();
     }
 
@@ -159,7 +159,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       const ends = edge.ends ?? [];
       const on = !active && !!selected && (ends.includes(selectedKey) || (!!edge.fact && selected.kind === "episode" && related.has(ends[1]) && related.has(ends[2])));
       ctx.globalAlpha = active ? 1 : on ? .85 : selected ? .1 : edge.alpha ?? .38;
-      ctx.strokeStyle = active ? "#F5C47B" : edge.color; ctx.lineWidth = (active ? 2.5 : on ? 1.6 : edge.width ?? 1) / t.scale;
+      ctx.strokeStyle = active ? "#D4881C" : edge.color; ctx.lineWidth = (active ? 2.5 : on ? 1.6 : edge.width ?? 1) / t.scale;
       ctx.setLineDash(edge.dashed && t.scale > .35 ? [4 / t.scale, 6 / t.scale] : []);
       ctx.beginPath(); ctx.moveTo(points[0].x, points[0].y); for (let i = 1; i < points.length; i++) ctx.lineTo(points[i].x, points[i].y); ctx.stroke();
       if (edge.arrow && (t.scale > .35 || active)) {
@@ -173,22 +173,22 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       const key = recordKey(node.selection), active = key === selectedKey, highlight = related.has(key);
       ctx.globalAlpha = selected && !highlight ? .45 : 1;
       const base = node.radius ?? 7, radius = Math.max(active ? base + 2 : base, 1.4 / t.scale);
-      ctx.strokeStyle = highlight ? "#F5C47B" : node.color; ctx.lineWidth = (highlight ? 2 : 1.3) / t.scale;
+      ctx.strokeStyle = highlight ? "#D4881C" : node.color; ctx.lineWidth = (highlight ? 2 : 1.3) / t.scale;
       if (highlight) { const alpha = ctx.globalAlpha; ctx.globalAlpha = .16; ctx.fillStyle = node.color; ctx.beginPath(); ctx.arc(node.x, node.y, radius + 5 / t.scale, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = alpha; }
       if (node.shape === "square") {
-        ctx.fillStyle = "#152032"; ctx.fillRect(node.x - radius, node.y - radius, radius * 2, radius * 2); ctx.strokeRect(node.x - radius, node.y - radius, radius * 2, radius * 2);
+        ctx.fillStyle = "#FFFFFF"; ctx.fillRect(node.x - radius, node.y - radius, radius * 2, radius * 2); ctx.strokeRect(node.x - radius, node.y - radius, radius * 2, radius * 2);
       } else {
         ctx.beginPath(); ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = "#152032"; ctx.fill(); ctx.stroke();
+        ctx.fillStyle = "#FFFFFF"; ctx.fill(); ctx.stroke();
       }
       const size = current.labelSize ?? 11, cell = `${Math.floor((node.x * t.scale + t.x) / (size * 11))}:${Math.floor((node.y * t.scale + t.y) / (size * 2.2))}`;
       if (highlight || (!node.quiet && t.scale >= current.labelScale && nodes.length < 260 && !occupied.has(cell))) {
-        occupied.add(cell); ctx.globalAlpha = highlight ? 1 : .9; ctx.fillStyle = highlight ? "#F0F5FF" : "#A7B9D1"; ctx.font = `${size / t.scale}px system-ui`; ctx.textAlign = "center";
+        occupied.add(cell); ctx.globalAlpha = highlight ? 1 : .9; ctx.fillStyle = highlight ? "#111111" : "#555B66"; ctx.font = `${size / t.scale}px system-ui`; ctx.textAlign = "center";
         ctx.fillText(node.label.length > 24 ? node.label.slice(0, 23) + "…" : node.label, node.x, node.y + radius + (size + 5) / t.scale);
       }
     }
     for (const hull of labels) {
-      ctx.globalAlpha = 1; ctx.fillStyle = "#152032"; ctx.fillRect(hull.x - 10, hull.y - 12, 180, 22);
+      ctx.globalAlpha = 1; ctx.fillStyle = "#FFFFFF"; ctx.fillRect(hull.x - 10, hull.y - 12, 180, 22);
       ctx.strokeStyle = hull.color; ctx.lineWidth = 1 / t.scale; ctx.strokeRect(hull.x - 10, hull.y - 12, 180, 22);
       ctx.fillStyle = hull.color; ctx.font = "10px system-ui"; ctx.textAlign = "left"; ctx.fillText(hull.label.slice(0, 26) + (hull.label.length > 26 ? "…" : ""), hull.x, hull.y + 2);
     }
@@ -280,7 +280,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
     if (box) fit(box);
   }
 
-  return <div className={`relative overflow-hidden rounded-lg border border-[#28384F] bg-[#111927] ${expanded ? "h-full min-h-0" : "h-[340px]"}`}>
+  return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] bg-[#F2F2F3] ${expanded ? "h-full min-h-0" : "h-[340px]"}`}>
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} className="absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF]"
       style={{ cursor: "grab" }}
       onPointerDown={(event) => { if (event.button !== 0) return; const p = pointer(event); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { ...p, start: { ...transform.current }, moved: false }; }}
@@ -321,15 +321,15 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       }}>
       <canvas ref={canvas} aria-label="Stored memory graph. Drag to pan, scroll to zoom. Open Expand to search records." className="absolute inset-0 h-full w-full" />
     </div>
-    {!scene.nodes.length && <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8 text-center text-[12px] text-[#8EA3C1]">{view === "image" ? "This memory has no images yet." : "No committed graph yet. Import a memory or replay a history."}</div>}
-    <div ref={tooltip} hidden className="pointer-events-none absolute z-10 max-w-[245px] whitespace-pre-line rounded-lg border border-[#496487] bg-[#0C1524]/95 px-3 py-2 text-[11px] leading-relaxed text-[#CDDCF0] shadow-xl" />
-    <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#3B4D68] bg-[#0C1422]/95 p-1 shadow-lg">
-      <button type="button" aria-label="Zoom out" onClick={() => zoom(1 / 1.25, screen.current.width / 2, screen.current.height / 2)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">−</button>
-      <span ref={percent} className="w-10 text-center font-mono text-[10px] text-[#96ACCA]">100%</span>
-      <button type="button" aria-label="Zoom in" onClick={() => zoom(1.25, screen.current.width / 2, screen.current.height / 2)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">+</button>
-      <button type="button" onClick={() => { transform.current = opening(); schedule(); }} className="border-l border-[#3B4D68] px-2 text-[10px] text-[#9CB5D8]">Reset</button>
-      <button type="button" onClick={() => { transform.current = opening(); schedule(); }} className="px-2 text-[10px] text-[#9CB5D8]">Fit</button>
-      {selection && <button type="button" onClick={locate} className="border-l border-[#3B4D68] px-2 text-[10px] text-[#B9D4F5]">Locate</button>}
+    {!scene.nodes.length && <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8 text-center text-[12px] text-[#61666D]">{view === "image" ? "This memory has no images yet." : "No committed graph yet. Import a memory or replay a history."}</div>}
+    <div ref={tooltip} hidden className="pointer-events-none absolute z-10 max-w-[245px] whitespace-pre-line rounded-lg border border-[#CED0D3] bg-[#F4F4F5]/95 px-3 py-2 text-[11px] leading-relaxed text-[#162C4A] shadow-xl" />
+    <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#D4D6D8] bg-[#F4F4F5]/95 p-1 shadow-lg">
+      <button type="button" aria-label="Zoom out" onClick={() => zoom(1 / 1.25, screen.current.width / 2, screen.current.height / 2)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">−</button>
+      <span ref={percent} className="w-10 text-center font-mono text-[10px] text-[#595D64]">100%</span>
+      <button type="button" aria-label="Zoom in" onClick={() => zoom(1.25, screen.current.width / 2, screen.current.height / 2)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">+</button>
+      <button type="button" onClick={() => { transform.current = opening(); schedule(); }} className="border-l border-[#D4D6D8] px-2 text-[10px] text-[#4F5359]">Reset</button>
+      <button type="button" onClick={() => { transform.current = opening(); schedule(); }} className="px-2 text-[10px] text-[#4F5359]">Fit</button>
+      {selection && <button type="button" onClick={locate} className="border-l border-[#D4D6D8] px-2 text-[10px] text-[#0E3361]">Locate</button>}
     </div>
   </div>;
 }

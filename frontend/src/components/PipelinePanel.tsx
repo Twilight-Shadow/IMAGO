@@ -24,16 +24,19 @@ function Dot({ status }: { status: StepState["status"] }) {
 export function StepRow({
   label,
   state,
+  note,
 }: {
   label: string;
   state: StepState;
+  /** A short remark beside the label, e.g. how many calls the step made */
+  note?: string;
 }) {
   const dim = state.status === "pending" || state.status === "skipped";
   return (
     <div className="relative pl-5">
       <Dot status={state.status} />
       <div className="flex items-baseline justify-between gap-2">
-        <span className={`text-[13px] ${dim ? "text-mist/50" : "text-[#D6DBE8]"}`}>{label}</span>
+        <span className={`text-[13px] ${dim ? "text-mist/50" : "text-[#2C2E32]"}`}>{label}{note && <span className="ml-1.5 font-mono text-[10px] text-mist/70">{note}</span>}</span>
         <span className="font-mono text-[10px] text-mist/80">
           {state.status === "active" && <span className="text-signal">running…</span>}
           {state.status === "done" && state.ms != null && `${state.ms} ms`}

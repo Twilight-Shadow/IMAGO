@@ -94,10 +94,9 @@ class Gateway:
                 else:
                     raise ValueError("Unsupported multimodal part")
             content = encoded
-        # This provider's Qwen 3.8 Flash JSON mode repeatedly turns planner
-        # string arrays into ID objects. Paired real-input probes pass with the
-        # same JSON prompt and ordinary decoding. Keep parsing/validation strict
-        # and isolate this transport change from previously cached responses.
+        # This provider's Qwen 3.8 Flash JSON mode turns planner string arrays
+        # into ID objects, so planner calls ask for JSON in the prompt and decode
+        # normally; parsing and validation stay strict, under their own cache key.
         prompt_json = json_output and kind == "planner" and self.model.lower() == "qwen3.8-flash"
         request_key = stable_id("call_prompt_json_v1" if prompt_json else "call_unbounded_v2",
                                 self.model, kind, system, prompt, signatures,

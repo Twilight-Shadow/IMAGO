@@ -62,15 +62,15 @@ export function OmniGraph({ nodes, edges, seeds, onSelect, label, viewHeight }: 
   }
   return <GraphViewport width={layout.width} height={layout.height} fit resetKey={nodes.map((n) => n.id).join("|")} viewHeight={viewHeight ?? Math.min(460, Math.max(260, layout.height + 40))}>
     <svg ref={svg} width={layout.width} height={layout.height} overflow="visible" role="img" aria-label={label}>
-      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#7FA2B4" strokeWidth="1.6" /></marker></defs>
+      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#9AA4AD" strokeWidth="1.6" /></marker></defs>
       {layout.edges.map((edge) => {
         const a = at(edge.a), b = at(edge.b);
         const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, gap = 8;
         const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
         return <g key={edge.key}><title>{edge.title}</title>
-          <line x1={a.x + dx / d * gap} y1={a.y + dy / d * gap} x2={b.x - dx / d * gap} y2={b.y - dy / d * gap} stroke="#5F8093" strokeWidth="1.2"
+          <line x1={a.x + dx / d * gap} y1={a.y + dy / d * gap} x2={b.x - dx / d * gap} y2={b.y - dy / d * gap} stroke="#9AA4AD" strokeWidth="1.2"
             markerEnd={edge.arrow === "ab" ? `url(#${markerId})` : undefined} markerStart={edge.arrow === "ba" ? `url(#${markerId})` : undefined} />
-          <text x={mx} y={my - (edge.lines.length - 1) * EDGE_LINE / 2} textAnchor="middle" dominantBaseline="middle" fontSize={EDGE_FONT} fill="#A9C7D3" stroke="#111927" strokeWidth="4" strokeLinejoin="round" paintOrder="stroke">
+          <text x={mx} y={my - (edge.lines.length - 1) * EDGE_LINE / 2} textAnchor="middle" dominantBaseline="middle" fontSize={EDGE_FONT} fill="#4B5560" stroke="#FFFFFF" strokeWidth="4" strokeLinejoin="round" paintOrder="stroke">
             {edge.lines.map((line, i) => <tspan key={i} x={mx} dy={i ? EDGE_LINE : 0}>{line}</tspan>)}
           </text></g>;
       })}
@@ -78,9 +78,9 @@ export function OmniGraph({ nodes, edges, seeds, onSelect, label, viewHeight }: 
         const { x, y } = at(node);
         return <g key={node.id} className="cursor-grab active:cursor-grabbing" onPointerDown={(event) => grab(event, node)} onPointerMove={follow} onPointerUp={release} onPointerCancel={() => { drag.current = null; }}>
           <title>{`${node.name} · ${node.score} relations${node.seed ? " · matched" : ""}`}</title>
-          <circle cx={x} cy={y} r={node.seed ? 5 : 4} fill={node.seed ? "#E8A33D" : "#8CC9BB"} />
+          <circle cx={x} cy={y} r={node.seed ? 5 : 4} fill={node.seed ? "#E8A33D" : "#3E9C86"} />
           <circle cx={x} cy={y} r="11" fill="transparent" />
-          <text x={x} y={y + 10} textAnchor="middle" dominantBaseline="hanging" fontSize={LABEL_FONT} fontWeight={node.seed ? 600 : 400} fill={node.seed ? "#F3CF8E" : "#DCE6EE"}>
+          <text x={x} y={y + 10} textAnchor="middle" dominantBaseline="hanging" fontSize={LABEL_FONT} fontWeight={node.seed ? 600 : 400} fill={node.seed ? "#9A5B0A" : "#1F2328"}>
             {node.lines.map((line, i) => <tspan key={i} x={x} dy={i ? LABEL_LINE : 0}>{line}</tspan>)}
           </text></g>;
       })}

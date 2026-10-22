@@ -7,9 +7,9 @@ body {
   height: 100%;
 }
 
-/* App root is dark so overscroll matches the sidebar */
+/* App root matches the light panels on overscroll */
 body {
-  background: #0b0e17;
+  background: #ffffff;
 }
 
 /* Thin scrollbars */
@@ -19,11 +19,11 @@ body {
   height: 8px;
 }
 .scroll-dark::-webkit-scrollbar-thumb {
-  background: #2a3247;
+  background: #d4d4d4;
   border-radius: 4px;
 }
 .scroll-paper::-webkit-scrollbar-thumb {
-  background: #d8d5cb;
+  background: #d4d4d4;
   border-radius: 4px;
 }
 .scroll-dark::-webkit-scrollbar-track,

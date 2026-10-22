@@ -23,7 +23,7 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
       const showImage = !!memoryId && image.stored && shown.has(image.id);
       const src = showImage ? memoryAsset(memoryId!, image.id) : '';
       return <figure key={image.id} data-evidence-image={image.id} className="space-y-1.5">
-        {showImage && <button type="button" aria-label={`Open image ${image.id}`} onClick={() => onImage({ src, caption: `Image ${image.id} · ${image.caption}` })} className="block w-full overflow-hidden rounded-lg border border-[#D9D5CB] bg-[#E9E5DD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#9E7D48]">
+        {showImage && <button type="button" aria-label={`Open image ${image.id}`} onClick={() => onImage({ src, caption: `Image ${image.id} · ${image.caption}` })} className="block w-full overflow-hidden rounded-lg border border-[#D9D5CB] bg-[#E9E5DD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D0CECB]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={src} alt={image.caption || image.id} loading="lazy" className="h-44 w-full object-contain" />
         </button>}
@@ -45,11 +45,11 @@ function ConversationNote({ note, evidence, memoryId, highlighted, onHover, onIm
     <div className="px-4 py-1">{note.turns.map((turn) => {
       const direct = !!(turn.factRanks.length || turn.imageRanks.length || turn.reasons?.some((r) => r.kind !== 'neighbor'));
       return <section key={turn.id} data-provenance-turn={turn.id} className="border-b border-[#DEDDD6] py-3 last:border-0">
-        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[9px]"><span className={`mr-auto font-mono ${direct ? 'text-[#4C6576]' : 'text-[#919690]'}`}>{turn.id} · {turn.date.slice(0, 10)}</span>
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[9px]"><span className={`mr-auto font-mono ${direct ? 'text-[#4C6576]' : 'text-[#797F78]'}`}>{turn.id} · {turn.date.slice(0, 10)}</span>
           {turn.factRanks.map((rank) => <span key={`f${rank}`} title={evidence.factual.facts[rank - 1]?.text} className="rounded bg-[#DEE9EF] px-1.5 py-0.5 text-[#49697E]">Fact #{rank}</span>)}
           {turn.imageRanks.map((rank) => <span key={`i${rank}`} className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Image #{rank}</span>)}
           {!turn.factRanks.length && !turn.imageRanks.length && turn.reasons?.some((r) => r.kind === 'image_alignment' || r.kind === 'image') && <span className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Linked image</span>}
-          {!direct && <span className="text-[#90948C]">Context</span>}
+          {!direct && <span className="text-[#7E837A]">Context</span>}
         </div>
         <TurnBody turn={turn} memoryId={memoryId} shown={shown} onImage={onImage} />
       </section>;
@@ -135,7 +135,7 @@ function BackgroundNote({ note, evidence, memoryId, highlighted, onHover, onImag
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="rounded-xl border border-ink-line bg-[#151E2D] p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
+  return <p className="rounded-xl border border-ink-line bg-[#EFF0F1] p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
 }
 
 export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, hoveredEvidence, onHoverEvidence }: {
@@ -145,7 +145,7 @@ export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, ho
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const notes = buildNotes(evidence);
-  const tabs = <div className="flex gap-1 rounded-lg bg-[#1C293D] p-1">{(['factual', 'background'] as EvidenceKind[]).map((kind) => <button type="button" key={kind} aria-pressed={activeKind === kind} onClick={() => onSelectKind(kind)} className={`flex-1 rounded-md px-3 py-2 text-[12px] ${activeKind === kind ? 'bg-[#3C4B61] text-[#F3F5FA]' : 'text-[#91A5C0] hover:text-white'}`}>{kind === 'factual' ? 'Factual' : 'Background'}<span className="ml-2 text-[10px] opacity-60">{kind === 'factual' ? notes.factual.length : notes.background.length}</span></button>)}</div>;
+  const tabs = <div className="flex gap-1 rounded-lg bg-[#EAEBEC] p-1">{(['factual', 'background'] as EvidenceKind[]).map((kind) => <button type="button" key={kind} aria-pressed={activeKind === kind} onClick={() => onSelectKind(kind)} className={`flex-1 rounded-md px-3 py-2 text-[12px] ${activeKind === kind ? 'bg-[#DADBDE] text-[#1F2023]' : 'text-[#60656C] hover:text-[#0D0D0D]'}`}>{kind === 'factual' ? 'Factual' : 'Background'}<span className="ml-2 text-[10px] opacity-60">{kind === 'factual' ? notes.factual.length : notes.background.length}</span></button>)}</div>;
   let body: React.ReactNode;
   if (!evidence) body = <Empty>Ask a question to see its evidence.</Empty>;
   else if (activeKind === 'factual') {

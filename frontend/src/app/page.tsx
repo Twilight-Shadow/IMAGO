@@ -1,13 +1,17 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Sidebar } from "@/components/Sidebar";
+import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, TodoPage, type Page } from "@/components/Sidebar";
+import { ImportPage } from "@/components/ImportPage";
+import { OmniChatPanel } from "@/components/omni/OmniPanels";
+import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
 import { jobRunning, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
 import { useOmni } from "@/lib/use-omni";
+import { useBaseline } from "@/lib/use-baseline";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -30,6 +34,7 @@ function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessag
 
 export default function Home() {
   const [method, setMethod] = useState("MIRA-MEM");
+  const [page, setPage] = useState<Page>("chat");
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [askJob, setAskJob] = useState<MemoryJob | null>(null);
   const [evidence, setEvidence] = useState<RetrievalEvidence | null>(null);
@@ -49,9 +54,12 @@ export default function Home() {
   useEffect(() => releaseChatImages, [releaseChatImages]);
   const pipeline = pipelineFromJob(askJob);
   const omni = useOmni();
+  const mma = useBaseline("mma"), m2a = useBaseline("m2a"), visualmem = useBaseline("visualmem");
+  const baselines: Record<string, typeof mma> = { MMA: mma, M2A: m2a, VisualMem: visualmem };
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
+    if (next !== "MIRA-MEM") setPage("chat");
     setHoveredEvidence(null);
   }, [dirty]);
 
@@ -173,77 +181,89 @@ export default function Home() {
     setAskJob(null); setEvidence(null);
   }, [releaseChatImages]);
 
+  const mira = method === "MIRA-MEM";
+  const baseline = baselines[method] ?? null;
+  const available = mira || method === "Omni-SimpleMem" || !!baseline;
+  const chatPanel = mira
+    ? <ChatPanel pipeline={pipeline} evidence={evidence} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence} />
+    : baseline ? <BaselineChatPanel name={method} baseline={baseline} /> : <OmniChatPanel omni={omni} />;
+
   return (
-    <main className="flex h-dvh overflow-hidden">
-      {/* Desktop: permanent sidebar (3 : 7 split) */}
-      <div className="hidden w-[30%] min-w-[420px] shrink-0 border-r border-ink-line md:block">
-        <Sidebar
-          method={method} onMethodChange={changeMethod}
-          pipeline={pipeline}
-          hoveredEvidence={hoveredEvidence}
-          onHoverEvidence={setHoveredEvidence}
-          evidence={evidence} opening={openingId}
-          snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
-          omni={omni}
-        />
-      </div>
+    <main className="flex h-dvh flex-col overflow-hidden md:flex-row">
+      <NavRail method={method} onMethodChange={changeMethod} page={page} onPage={setPage} locked={dirty} />
 
-      {/* Mobile: drawer */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="Memory panels">
-          <div
-            className="absolute inset-0 bg-ink-950/60"
-            onClick={() => setSidebarOpen(false)}
-            aria-hidden
-          />
-          <div className="absolute inset-y-0 left-0 w-[88%] max-w-[400px] border-r border-ink-line shadow-2xl">
-            <Sidebar
-              method={method} onMethodChange={changeMethod}
-                  pipeline={pipeline}
-              hoveredEvidence={hoveredEvidence}
-              onHoverEvidence={setHoveredEvidence}
-              evidence={evidence} opening={openingId}
-              snapshot={snapshot} onSelectMemory={selectMemory} onJob={receiveJob} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty}
-              omni={omni}
-            />
+      {/* Chat: the retrieval pipeline and evidence beside the conversation */}
+      <div className={`${page === "chat" && available ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
+        <div className="hidden w-[30%] min-w-[400px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="Retrieval pipeline and evidence">
+            <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
+            <div className="absolute inset-y-0 left-0 w-[88%] max-w-[400px] border-r border-ink-line shadow-2xl">{chatPanel}</div>
           </div>
+        )}
+        <div className={`${mira ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="MIRA-MEM conversation">
+          <ChatArea
+            key={snapshot?.memory.id ?? 'sample'}
+            messages={messages}
+            streamedText=""
+            busy={sending || working || dirty}
+            memoryName={snapshot?.memory.name}
+            statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
+            updating={updating}
+            error={memoryError}
+            onHoverEvidence={setHoveredEvidence}
+            onSend={handleSend}
+            onClear={handleClear}
+            onToggleSidebar={() => setSidebarOpen(true)}
+          />
         </div>
-      )}
-
-      <div className={`${method === "MIRA-MEM" ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="MIRA-MEM conversation">
-      <ChatArea
-        key={snapshot?.memory.id ?? 'sample'}
-        messages={messages}
-        streamedText=""
-        busy={sending || working || dirty}
-        memoryName={snapshot?.memory.name}
-        statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
-        updating={updating}
-        error={memoryError}
-        onHoverEvidence={setHoveredEvidence}
-        onSend={handleSend}
-        onClear={handleClear}
-        onToggleSidebar={() => setSidebarOpen(true)}
-      />
+        {baseline && <section aria-label={`${method} conversation`} className="flex h-full min-w-0 flex-1">
+          <ChatArea
+            key={method}
+            agentName={method}
+            messages={baseline.messages}
+            streamedText=""
+            busy={baseline.busy}
+            memoryName={baseline.memory?.name}
+            statusText={baseline.status}
+            error={baseline.error}
+            updating={baseline.updating}
+            emptyHint={`Answers are retrieved by ${method}, and each exchange is offered to the memory.`}
+            onHoverEvidence={baseline.setHovered}
+            onSend={baseline.ask}
+            onClear={baseline.clear}
+            onToggleSidebar={() => setSidebarOpen(true)}
+          />
+        </section>}
+        {method === "Omni-SimpleMem" && <section aria-label="Omni-SimpleMem conversation" className="flex h-full min-w-0 flex-1">
+          <ChatArea
+            agentName="Omni"
+            messages={omni.messages}
+            streamedText=""
+            busy={omni.busy}
+            memoryName={omni.structure?.memory.name}
+            statusText={omni.status}
+            error={omni.error}
+            updating={omni.updating}
+            emptyHint="Answers are retrieved by Omni-SimpleMem, and each exchange is offered to the memory."
+            onHoverEvidence={omni.setHovered}
+            onSend={omni.ask}
+            onClear={omni.clear}
+            onToggleSidebar={() => setSidebarOpen(true)}
+          />
+        </section>}
       </div>
-      {method === "Omni-SimpleMem" && <section aria-label="Omni-SimpleMem conversation" className="flex h-full min-w-0 flex-1">
-        <ChatArea
-          agentName="Omni"
-          messages={omni.messages}
-          streamedText=""
-          busy={omni.busy}
-          memoryName={omni.structure?.memory.name}
-          statusText={omni.status}
-          error={omni.error}
-          updating={omni.updating}
-          emptyHint="Answers are retrieved by Omni-SimpleMem, and each exchange is offered to the memory."
-          allowImages={false}
-          onHoverEvidence={omni.setHovered}
-          onSend={omni.ask}
-          onClear={omni.clear}
-          onToggleSidebar={() => setSidebarOpen(true)}
-        />
-      </section>}
+
+      {/* Memory management (MIRA-MEM): one import serves every method */}
+      <div className={`${page === "memory" && mira ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
+        <MemoryPage
+          importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} onMiraJob={receiveJob} omni={omni} baselines={baselines} />}
+          architecture={<MiraArchitecture snapshot={snapshot} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty} />} />
+      </div>
+
+      {!available && <MethodPlaceholder method={method} />}
+
+      {page === "todo" && mira && <TodoPage />}
     </main>
   );
 }

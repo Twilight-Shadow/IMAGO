@@ -62,7 +62,7 @@ export async function POST(request: NextRequest) {
       if (!file.size || file.size > limit) return response({ ok: false, error: "Choose a nonempty file smaller than 512 MB", status: 413 });
       const extension = path.extname(file.name).toLowerCase();
       if (!(op === "import-memory" ? [".zip", ".sqlite3", ".db"] : [".json", ".zip"]).includes(extension)) return response({ ok: false, error: "Unsupported file format", status: 422 });
-      return response(await bridge({ op, path: await save(file, extension), name: form.get("name") || file.name, date: form.get("date") || null }));
+      return response(await bridge({ op, path: await save(file, extension), name: form.get("name") || file.name, date: form.get("date") || null, group: form.get("group") || null }));
     }
     const body = await request.json();
     if (!["revise", "replay", "ask"].includes(body.op)) return response({ ok: false, error: "Unsupported operation", status: 400 });

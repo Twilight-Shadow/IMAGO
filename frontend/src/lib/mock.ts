@@ -31,7 +31,7 @@ export interface ChatMessage {
 export type ChatImage = { id: string; name: string; src: string; file?: File };
 
 /** Switchable memory methods: ours + baselines */
-export const METHODS: string[] = ["MIRA-MEM", "Omni-SimpleMem"];
+export const METHODS: string[] = ["MIRA-MEM", "MMA", "M2A", "Omni-SimpleMem", "VisualMem"];
 
 export const IDLE_PIPELINE: PipelineState = {
   routing: { status: "pending" }, factual: { status: "pending" },

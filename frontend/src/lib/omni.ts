@@ -1,6 +1,6 @@
 import type { StepState } from "./mock";
 
-/** An Omni-SimpleMem memory as the console reads it (omni.web_memory): its units, events and knowledge graph. */
+/** An Omni-SimpleMem memory as the console reads it (baselines.omni.web_memory): its units, events and knowledge graph. */
 export type OmniUnit = {
   id: string; n: number; modality: "text" | "visual" | "audio" | "video"; summary: string; text: string;
   tags: { session?: string; date?: string; turn?: string; image?: string };
@@ -15,6 +15,8 @@ type Timed = { seconds: number };
 /** One question's query path, as the service recorded it */
 export type OmniRun = {
   question: string;
+  /** The question's images, as Omni-SimpleMem's captioner described them for retrieval and the reader */
+  query_images?: { id: string; caption: string }[];
   analysis: Timed; dense: Timed; bm25: Timed | null; reader: Timed | null;
   query_entities: (Timed & { entities: { name: string; type: string }[] }) | null;
   graph: (Timed & { matched: string[]; related: { id: string }[]; relations: string[] }) | null;
@@ -25,9 +27,11 @@ export type OmniJob = {
   id: string; memory_id: string; action: "ingest" | "ask"; status: "queued" | "running" | "completed" | "failed";
   phase: string; completed: number; total: number; error?: string; question?: string;
   stage?: "retrieval" | "answer" | "update";
-  result?: { answer?: string; reasoning?: string; evidence?: OmniRun };
+  result?: { answer?: string; evidence?: OmniRun };
 };
 export type OmniMemory = {
+  /** Ties the memories one history import created for each method */
+  group?: string;
   id: string; name: string; source: string; status: "ready" | "history_ready" | "ingesting" | "importing" | "failed"; updated_at: string;
   user?: string | null; counts: Record<string, number>; total_turns?: number; total_images?: number; turns_done?: number;
   job?: OmniJob | null;
@@ -49,8 +53,9 @@ export async function omniGet<T>(op: string, params: Record<string, string> = {}
   return result.data;
 }
 
-export async function omniPost<T>(body: Record<string, unknown>): Promise<T> {
-  const response = await fetch("/api/omni", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+export async function omniPost<T>(body: Record<string, unknown> | FormData): Promise<T> {
+  const response = await fetch("/api/omni", body instanceof FormData ? { method: "POST", body }
+    : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const result = await response.json();
   if (!result.ok) throw new Error(result.error || "Memory operation failed");
   return result.data;
@@ -64,8 +69,6 @@ export interface OmniPipeline {
 }
 
 export const unitLabel = (unit: Pick<OmniUnit, "n">) => `U${String(unit.n).padStart(2, "0")}`;
-export const clock = (seconds: number | null) => seconds == null ? "open" : new Date(seconds * 1000).toLocaleTimeString("en-GB");
-
 /** Lookups over a memory: records by ID, unit → event, unit → extracted entities, entity relations. */
 export function omniIndex(memory: OmniStructure) {
   const degree = new Map<string, number>(), relationsOf = new Map<string, OmniRelation[]>(), entitiesOf = new Map<string, OmniEntity[]>();
@@ -91,18 +94,6 @@ export function entityGraph(index: OmniIndex, ids: Iterable<string>, relations: 
     nodes: [...shown].flatMap((id) => { const entity = index.entities.get(id); return entity ? [{ id, name: entity.name, score: index.degree.get(id) ?? 0 }] : []; }),
     edges: relations.filter((r) => shown.has(r.subject) && shown.has(r.object)).map((r) => ({ id: r.id, subject: r.subject, object: r.object, relation: r.predicate })),
   };
-}
-
-/** An entity and its most strongly related neighbours. */
-export function neighbourhood(index: OmniIndex, id: string, limit = 14) {
-  const counts = new Map<string, number>();
-  for (const r of index.relationsOf.get(id) ?? []) {
-    const other = r.subject === id ? r.object : r.subject;
-    if (other !== id) counts.set(other, (counts.get(other) ?? 0) + 1);
-  }
-  const near = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)! || (index.degree.get(b) ?? 0) - (index.degree.get(a) ?? 0)).slice(0, limit);
-  const ids = [id, ...near];
-  return entityGraph(index, ids, [...new Set(ids.flatMap((n) => index.relationsOf.get(n) ?? []))]);
 }
 
 /** A dialogue-turn unit stores "<user>: ...\nAssistant: ..."; split it back into its two messages. */

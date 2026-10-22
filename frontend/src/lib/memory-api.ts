@@ -9,6 +9,8 @@ export type MemoryJob = {
 };
 export type SavedMemory = {
   id: string; name: string; source: string; status: string; revision: number; scenario: string;
+  /** Ties the memories one history import created for each method */
+  group?: string;
   updated_at: string; counts: Record<string, number>; total_turns?: number; total_images?: number; pending?: number; job?: MemoryJob;
   /** Topic caches the service is committing in the background */
   update?: { active: number; last: { status: string; reason: string; error?: string } | null };

@@ -39,7 +39,7 @@ function Rich({ text }: { text: string }) {
 function AgentAvatar({ initial }: { initial: string }) {
   return (
     <span
-      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal"
+      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]"
       aria-hidden
     >
       {initial}
@@ -50,7 +50,7 @@ function AgentAvatar({ initial }: { initial: string }) {
 function UserAvatar() {
   return (
     <span
-      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#8B93A5] text-white"
+      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#B4B4B4] text-white"
       aria-hidden
     >
       <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4">
@@ -107,7 +107,7 @@ export function MessageBubble({
       <div className="msg-enter flex flex-col items-end">
         <div className="flex w-full min-w-0 items-end justify-end gap-2.5">
           <div className="min-w-0 max-w-[76%]">
-            <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-ink-800 px-4 py-2.5 text-[14px] leading-relaxed text-[#EDF0F7] shadow-sm">
+            <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-[#F4F4F4] px-4 py-2.5 text-[14px] leading-relaxed text-[#1F2023] shadow-sm">
               {!!message.images?.length && <div className={`grid gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
                 {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="overflow-hidden rounded-lg bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -119,7 +119,7 @@ export function MessageBubble({
           </div>
           <UserAvatar />
         </div>
-        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#9A988C]">{message.time}</div>}
+        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#838174]">{message.time}</div>}
         {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
       </div>
     );
@@ -141,7 +141,7 @@ export function MessageBubble({
           </div>
         </div>
       </div>
-      <div className="mt-1 pl-10 font-mono text-[10px] text-[#9A988C]">{agentName} · {message.time}</div>
+      <div className="mt-1 pl-10 font-mono text-[10px] text-[#838174]">{agentName} · {message.time}</div>
     </div>
   );
 }

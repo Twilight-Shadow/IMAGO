@@ -1,0 +1,266 @@
+"""Resident console service of one baseline method: python -m baselines.web_jobs METHOD ROOT HOME, run in the
+method's own environment (.venvs/METHOD).
+
+It starts the local services the method needs (baselines.services), keeps each memory open between questions and runs
+the queued jobs (job.json files written by baselines.web_memory.start_job) one at a time: answering a question, or
+ingesting an imported chat history. The method's adapter (baselines.<method>.Memory) retrieves a question the way the
+method's own question answering does and records every stage for the console's pipeline and evidence; the reply is
+then written from what it retrieved by MIRA-MEM's conversational reader, so every method answers in one style in the
+console. An answered exchange is offered to its memory in the background, the way the method takes in a new
+interaction; a question to the same memory meanwhile waits for it.
+
+An adapter is a class Memory(directory, info) with
+  prepare()                                         (class method) start the local services the method needs
+  ingest(turn, following)                           add one normalized history turn (mira_mem.web_memory.normalize_history);
+                                                    False while it is held back with later turns (following: the next
+                                                    turn or None)
+  retrieve(question, images, day, user)             Retrieval: stages, items, context text and context images
+  offer(question, answer, images, day, user)        {"status": "stored" | "skipped", "reason": ...}
+  counts()                                          {name: number} shown with the memory
+  save(), close()
+"""
+import base64
+import dataclasses
+import fcntl
+import importlib
+import mimetypes
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+
+from mira_mem.prompts import CHAT_READER as MIRA_CHAT_READER
+from mira_mem.web_memory import dump, read_json, stamp
+
+from . import services
+from .web_memory import METHODS, BaselineRepository
+
+MAX_CONTEXT_IMAGES = 6
+
+
+@dataclasses.dataclass
+class Retrieval:
+    """stages: [{key, label, seconds, summary}] in order; items: [{id, kind, title, text, image, meta, stage, score}],
+    image a path inside the memory directory; context: the reader's memory text; images: [(label, absolute path or
+    data URL)]."""
+    stages: list
+    items: list
+    context: str
+    images: list = dataclasses.field(default_factory=list)
+
+
+class Stopwatch:
+    """Records the stages of one retrieval in order."""
+
+    def __init__(self):
+        self.stages = []
+
+    def stage(self, key, label, start, summary=""):
+        self.stages.append({"key": key, "label": label, "seconds": round(time.perf_counter() - start, 4), "summary": summary})
+
+
+def data_url(path):
+    path = Path(path)
+    kind = mimetypes.guess_type(path.name)[0] or "image/jpeg"
+    return f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+def relative(directory, path):
+    """A memory's image as the path the console's asset route takes, or None for an image outside the memory."""
+    try:
+        return Path(path).resolve().relative_to(Path(directory).resolve()).as_posix()
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+class Session:
+    def __init__(self, repo, identifier, adapter):
+        self.identifier, self.directory = identifier, repo.directory(identifier)
+        self.lock = threading.Lock()            # the job and ingestion threads take turns on one memory
+        self.memory = adapter(self.directory, read_json(self.directory / "console.json"))
+
+
+class Sessions:
+    def __init__(self, repo, adapter):
+        self.repo, self.adapter, self.guard, self.open = repo, adapter, threading.Lock(), {}
+
+    def get(self, identifier):
+        with self.guard:
+            if identifier not in self.open:
+                self.open[identifier] = Session(self.repo, identifier, self.adapter)
+            return self.open[identifier]
+
+    def drop(self, identifier):
+        with self.guard:
+            session = self.open.pop(identifier, None)
+        if session:
+            try:
+                session.memory.close()
+            except Exception:
+                pass
+
+
+class Ingestor(threading.Thread):
+    """Offers answered exchanges to their memories, one at a time, after the answer is shown. ingest.json counts the
+    exchanges still on their way and records how the last one ended."""
+
+    def __init__(self, repo):
+        super().__init__(daemon=True)
+        self.repo, self.queue, self.guard, self.active = repo, queue.Queue(), threading.Lock(), {}
+
+    def record(self, identifier, last=None):
+        with self.guard:
+            path = self.repo.directory(identifier) / "ingest.json"
+            state = read_json(path) if path.is_file() else {}
+            state["active"] = self.active.get(identifier, 0)
+            if last:
+                state["last"] = last
+            dump(path, state)
+
+    def submit(self, session, question, answer, day, user, images=()):
+        with self.guard:
+            self.active[session.identifier] = self.active.get(session.identifier, 0) + 1
+        self.record(session.identifier)
+        self.queue.put((session, question, answer, day, user, list(images)))
+
+    def run(self):
+        while True:
+            session, question, answer, day, user, images = self.queue.get()
+            last = {"status": "failed", "at": stamp()}
+            try:
+                with session.lock:
+                    result = session.memory.offer(question, answer, images, day, user)
+                    session.memory.save()
+                    self.repo.update_info(session.identifier, counts=session.memory.counts())
+                last = {**result, "at": stamp()}
+            except Exception as error:
+                last = {"status": "failed", "error": str(error)[:500], "at": stamp()}
+            finally:
+                with self.guard:
+                    self.active[session.identifier] -= 1
+                self.record(session.identifier, last)
+
+
+def evidence(question, query_images, retrieval, reader=None):
+    return {"question": question, "query_images": query_images, "stages": retrieval.stages, "items": retrieval.items,
+            "reader": reader}
+
+
+def reply(name, retrieval, question, images, day, user):
+    """MIRA-MEM's conversational reply over the method's retrieved memories and their images."""
+    from openai import OpenAI
+    client = OpenAI(base_url=services.GATEWAY, api_key="local", timeout=600)
+    content = [{"type": "text", "text": f"MEMORIES (retrieved for the current message):\n{retrieval.context or '(no memories found)'}"}]
+    for label, image in retrieval.images[:MAX_CONTEXT_IMAGES]:
+        url = image if str(image).startswith("data:") else data_url(image)
+        content += [{"type": "text", "text": f"\n{label}:"}, {"type": "image_url", "image_url": {"url": url}}]
+    content.append({"type": "text", "text": f"\n\nCURRENT MESSAGE | {day} | {user}:\n{question}"})
+    for image in images:
+        content += [{"type": "text", "text": f"\n[attached image {image['id']}]:"}, {"type": "image_url", "image_url": {"url": data_url(image['path'])}}]
+    system = MIRA_CHAT_READER.replace("You are Mira,", f"You are {name},", 1)
+    response = client.chat.completions.create(model="mira-chat", temperature=0.0,
+                                              messages=[{"role": "system", "content": system}, {"role": "user", "content": content}])
+    answer = (response.choices[0].message.content or "").strip()
+    if not answer:
+        raise ValueError("The reader returned an empty reply")
+    return answer
+
+
+def ask(job, session, ingestor, progress, name):
+    question, images = job["question"].strip(), job.get("images") or []
+    user = read_json(session.directory / "console.json").get("user") or "User"
+    query_images = [{"id": image["id"], "image": relative(session.directory, image["path"])} for image in images]
+    with session.lock:
+        progress(phase="Retrieving memories", stage="retrieval")
+        retrieval = session.memory.retrieve(question, images, job["date"], user)
+    progress(phase="Generating the answer", stage="answer", result={"evidence": evidence(question, query_images, retrieval)})
+    start = time.perf_counter()
+    answer = reply(name, retrieval, question, images, job["date"], user)
+    progress(stage="update", result={"answer": answer, "evidence": evidence(question, query_images, retrieval,
+                                                                            {"seconds": round(time.perf_counter() - start, 4)})})
+    ingestor.submit(session, question, answer, job["date"], user, images)
+
+
+def ingest(job, repo, sessions, progress):
+    """Builds the memory from its imported chat history, one turn at a time, saved after every turn so that a
+    stopped ingestion resumes there."""
+    identifier = job["memory_id"]
+    directory = repo.directory(identifier)
+    turns, done = read_json(directory / "turns.json"), read_json(directory / "console.json").get("turns_done", 0)
+    session = sessions.get(identifier)
+    progress(phase="Ingesting the chat history", completed=done, total=len(turns))
+    with session.lock:
+        for i in range(done, len(turns)):
+            stored = session.memory.ingest(turns[i], turns[i + 1] if i + 1 < len(turns) else None)
+            session.memory.save()
+            if stored is not False:             # an adapter that holds turns back resumes from the first one held
+                repo.update_info(identifier, turns_done=i + 1, counts=session.memory.counts())
+            progress(completed=i + 1)
+    repo.update_info(identifier, status="ready")
+
+
+def run(repo, job, sessions, ingestor, name):
+    identifier = job["memory_id"]
+    directory = repo.directory(identifier)
+
+    def progress(**values):
+        job.update(values, updated_at=stamp())
+        dump(directory / "job.json", job)
+
+    try:
+        progress(status="running", phase="Opening memory")
+        if job["action"] == "ingest":
+            ingest(job, repo, sessions, progress)
+        else:
+            ask(job, sessions.get(identifier), ingestor, progress, name)
+        progress(status="completed", phase="Complete", finished_at=stamp())
+    except Exception as error:
+        progress(status="failed", phase="Job failed", error=str(error)[:1000], finished_at=stamp())
+        if job["action"] == "ingest":
+            repo.update_info(identifier, status="history_ready")
+        sessions.drop(identifier)              # reopened from disk by the next job
+
+
+def queued(repo):
+    jobs = []
+    for path in repo.home.glob("*/job.json"):
+        try:
+            job = read_json(path)
+        except (OSError, ValueError):
+            continue
+        if job.get("status") == "queued":
+            jobs.append(job)
+    return sorted(jobs, key=lambda job: job["started_at"])
+
+
+def serve(method, root, home):
+    repo = BaselineRepository(root, method, home)
+    lock = (repo.home / "service.lock").open("a")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return                                  # another service already serves these memories
+    state = {"pid": os.getpid(), "status": "loading", "started_at": stamp()}
+    dump(repo.home / "service.json", state)
+    try:
+        adapter = importlib.import_module(f"baselines.{method}").Memory
+        adapter.prepare()                       # the local services this method needs
+    except Exception as error:
+        dump(repo.home / "service.json", {**state, "status": "failed", "error": str(error)[:1000]})
+        raise
+    sessions, ingestor = Sessions(repo, adapter), Ingestor(repo)
+    ingestor.start()
+    dump(repo.home / "service.json", {**state, "status": "ready", "ready_at": stamp()})
+    while True:
+        for job in queued(repo):
+            try:
+                run(repo, job, sessions, ingestor, METHODS[method])
+            except Exception as error:          # a broken job must not stop the service
+                print(f"job {job['id']} failed outside its handler: {error}", flush=True)
+        time.sleep(0.3)
+
+
+if __name__ == "__main__":
+    serve(*sys.argv[1:4])

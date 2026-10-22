@@ -54,10 +54,10 @@ export function GraphViewport({ children, width, height, expanded = false, reset
     setTransform({ scale, x: box.width / 2 - (focus.x + focus.width / 2) * scale, y: box.height / 2 - (focus.y + focus.height / 2) * scale });
   }
 
-  return <div className={`relative overflow-hidden rounded-lg border border-[#28384F] bg-[#111927] ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
+  return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] bg-[#F2F2F3] ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} data-small-scale={transform.scale < 0.55}
       className={`absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF] data-[small-scale=true]:[&_[data-node-label]]:hidden ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
-      style={{ backgroundImage: "radial-gradient(#3c4e682e 1px, transparent 1px)", backgroundSize: "20px 20px" }}
+      style={{ backgroundImage: "radial-gradient(#0000001a 1px, transparent 1px)", backgroundSize: "20px 20px" }}
       onPointerDown={(event) => {
         if (event.button !== 0 || (event.target as Element).closest('[role="button"], button, input')) return;
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -82,12 +82,12 @@ export function GraphViewport({ children, width, height, expanded = false, reset
       }}>
       <div data-graph-transform style={{ position: "absolute", width, height, transformOrigin: "0 0", transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}>{children}</div>
     </div>
-    <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#3B4D68] bg-[#0C1422]/95 p-1 shadow-lg">
-      <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">−</button>
-      <span className="w-10 text-center font-mono text-[10px] text-[#96ACCA]">{Math.round(transform.scale * 100)}%</span>
-      <button type="button" aria-label="Zoom in" onClick={() => centerZoom(1.25)} className="h-7 w-7 rounded text-[#CFDCF0] hover:bg-[#2C3D58]">+</button>
-      <button type="button" onClick={() => setTransform(home())} className="ml-1 border-l border-[#3B4D68] px-2 text-[10px] text-[#9CB5D8]">Reset view</button>
-      {focus && <button type="button" onClick={locate} className="border-l border-[#3B4D68] px-2 text-[10px] text-[#B9D4F5]">Locate selection</button>}
+    <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#D4D6D8] bg-[#F4F4F5]/95 p-1 shadow-lg">
+      <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">−</button>
+      <span className="w-10 text-center font-mono text-[10px] text-[#595D64]">{Math.round(transform.scale * 100)}%</span>
+      <button type="button" aria-label="Zoom in" onClick={() => centerZoom(1.25)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">+</button>
+      <button type="button" onClick={() => setTransform(home())} className="ml-1 border-l border-[#D4D6D8] px-2 text-[10px] text-[#4F5359]">Reset view</button>
+      {focus && <button type="button" onClick={locate} className="border-l border-[#D4D6D8] px-2 text-[10px] text-[#0E3361]">Locate selection</button>}
     </div>
   </div>;
 }

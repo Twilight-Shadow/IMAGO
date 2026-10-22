@@ -41,12 +41,12 @@ export function ChatArea({
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => { mounted.current = true; const urls = pendingUrls.current; return () => { mounted.current = false; urls.forEach((url) => URL.revokeObjectURL(url)); urls.clear(); }; }, []);
 
-  async function addImages(files: FileList | null) {
-    if (!files || busy || uploading) return;
+  async function addImages(files: File[]) {
+    if (!files.length || busy || uploading) return;
     setUploading(true); setUploadError("");
     const accepted: ChatImage[] = [], errors: string[] = [];
     const remaining = 8 - images.length;
-    for (const file of Array.from(files).slice(0, remaining)) {
+    for (const file of files.slice(0, remaining)) {
       if (!mounted.current) break;
       if (!["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"].includes(file.type)) { errors.push(`${file.name}: choose a JPG, PNG, WebP, GIF or AVIF image.`); continue; }
       if (file.size > 10 * 1024 * 1024) { errors.push(`${file.name}: the image must be under 10 MB.`); continue; }
@@ -61,6 +61,19 @@ export function ChatArea({
     if (files.length > remaining) errors.push("You can attach up to 8 images per message.");
     setImages((old) => [...old, ...accepted]); setUploadError(errors.join(" ")); setUploading(false);
     if (fileInput.current) fileInput.current.value = "";
+  }
+
+  /** Images pasted into the message box are attached like uploaded ones; pasted text is left alone. */
+  function paste(e: React.ClipboardEvent<HTMLInputElement>) {
+    if (!allowImages) return;
+    const pasted = Array.from(e.clipboardData.items)
+      .filter((item) => item.kind === "file" && item.type.startsWith("image/"))
+      .flatMap((item) => item.getAsFile() ?? []);
+    if (!pasted.length) return;
+    e.preventDefault();
+    // Screenshots arrive unnamed or as "image.png"; name them with their real extension.
+    void addImages(pasted.map((file, i) => /\.[a-z0-9]+$/i.test(file.name) && file.name !== "image.png" ? file
+      : new File([file], `pasted-${i + 1}.${file.type === "image/jpeg" ? "jpg" : file.type.slice("image/".length)}`, { type: file.type })));
   }
 
   function removeImage(image: ChatImage) {
@@ -96,7 +109,7 @@ export function ChatArea({
           Panels
         </button>
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal">
+          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
             {agentName.slice(0, 1)}
           </span>
           <div className="leading-tight">
@@ -112,7 +125,7 @@ export function ChatArea({
         {messages.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
             <span className="text-[13px] text-[#8B897D]">{memoryName ? `Ask ${agentName} about this memory.` : "Open a memory under Import to start asking."}</span>
-            <span className="font-mono text-[11px] text-[#A8A596]">{emptyHint ?? "Answers are retrieved from the memory and the exchange is saved to it."}</span>
+            <span className="font-mono text-[11px] text-[#767469]">{emptyHint ?? "Answers are retrieved from the memory and the exchange is saved to it."}</span>
           </div>
         ) : (
           <>
@@ -127,7 +140,7 @@ export function ChatArea({
             ))}
             {busy && messages[messages.length - 1]?.role === "user" && (
               <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-ink-800 text-[13px] font-semibold text-signal">
+                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
                   {agentName.slice(0, 1)}
                 </span>
                 <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#8B897D]">
@@ -147,10 +160,10 @@ export function ChatArea({
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={image.src} alt={`Attached: ${image.name}`} className="h-16 w-full rounded object-contain" />
           <span className="mt-1 block truncate text-[9px] text-[#737269]" title={image.name}>{image.name}</span>
-          <button type="button" disabled={busy || uploading} aria-label={`Remove image ${image.name}`} onClick={() => removeImage(image)} className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#263247] text-[12px] text-white">×</button>
+          <button type="button" disabled={busy || uploading} aria-label={`Remove image ${image.name}`} onClick={() => removeImage(image)} className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#0D0D0D] text-[12px] text-white">×</button>
         </div>)}</div>}
         <form onSubmit={submit} className="flex items-end gap-3">
-          <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(e.target.files)} className="hidden" />
+          <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(Array.from(e.target.files ?? []))} className="hidden" />
           {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-paper focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
           </button>}
@@ -161,9 +174,10 @@ export function ChatArea({
             id="chat-input"
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
+            onPaste={paste}
             disabled={busy}
             placeholder={busy ? statusText || `${agentName} is thinking…` : memoryName ? "Ask about this memory…" : "Open a memory under Import first"}
-            className="h-11 min-w-0 flex-1 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#23262E] placeholder:text-[#A8A596] focus:outline-none focus:ring-2 focus:ring-signal/60 disabled:opacity-60"
+            className="h-11 min-w-0 flex-1 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#23262E] placeholder:text-[#767469] focus:outline-none focus:ring-2 focus:ring-signal/60 disabled:opacity-60"
             autoComplete="off"
           />
           <button
@@ -177,7 +191,7 @@ export function ChatArea({
           <button
             type="submit"
             disabled={busy || uploading || (!draft.trim() && !images.length)}
-            className="h-11 rounded-xl bg-ink-800 px-5 text-[14px] font-medium text-[#EDF0F7] transition-colors hover:bg-ink-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+            className="h-11 rounded-xl bg-[#0D0D0D] px-5 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Send
           </button>

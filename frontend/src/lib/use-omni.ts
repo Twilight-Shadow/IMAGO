@@ -4,7 +4,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { jobRunning } from "./memory-api";
 import type { ChatImage, ChatMessage } from "./mock";
 import { omniAsset, omniGet, omniIndex, omniPipeline, omniPost, unitLabel, type OmniJob, type OmniMemory, type OmniStructure } from "./omni";
-import { upload } from "./upload";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -26,6 +25,9 @@ export function useOmni() {
   const [sending, setSending] = useState(false);
   const [hovered, setHovered] = useState<string | null>(null);
   const current = useRef<string | null>(null), answered = useRef<string | null>(null);
+  const imageUrls = useRef(new Set<string>());
+  const releaseImages = useCallback(() => { imageUrls.current.forEach((url) => URL.revokeObjectURL(url)); imageUrls.current.clear(); }, []);
+  useEffect(() => releaseImages, [releaseImages]);
 
   const refreshList = useCallback(async () => { setMemories(await omniGet<OmniMemory[]>("list")); }, []);
   const load = useCallback(async (id: string) => {
@@ -37,16 +39,16 @@ export function useOmni() {
     try {
       const loaded = await load(memory.id);
       current.current = memory.id; answered.current = null;
-      setStructure(loaded); setMessages([]); setJob(null); setHovered(null);
+      setStructure(loaded); setMessages([]); releaseImages(); setJob(null); setHovered(null);
       // Start the encoders now, so the first question does not wait for them.
       if (loaded.memory.status === "ready") omniGet("service").catch(() => {});
     } catch (e) { setError(messageOf(e, "The memory could not be opened.")); }
     finally { setOpening(null); }
-  }, [load]);
+  }, [load, releaseImages]);
   const close = useCallback(() => {
     current.current = null;
-    setStructure(null); setMessages([]); setJob(null); setHovered(null); setError("");
-  }, []);
+    setStructure(null); setMessages([]); releaseImages(); setJob(null); setHovered(null); setError("");
+  }, [releaseImages]);
   const reload = useCallback(async () => {
     const id = current.current;
     if (!id) return;
@@ -56,14 +58,22 @@ export function useOmni() {
 
   const busy = sending || jobRunning(job);
   const ask = useCallback(async (text: string, images: ChatImage[]) => {
-    images.forEach((image) => URL.revokeObjectURL(image.src));
-    if (busy) return;
     const memory = structure?.memory;
-    if (!memory) { setError("Open a memory under Import before asking a question."); return; }
-    setMessages((old) => [...old, { id: nextId(), role: "user", text, time: nowTime(), images: [] }]);
+    if (busy || !memory) {
+      images.forEach((image) => URL.revokeObjectURL(image.src));
+      if (!memory) setError("Open a memory under Import before asking a question.");
+      return;
+    }
+    images.forEach((image) => imageUrls.current.add(image.src));
+    setMessages((old) => [...old, { id: nextId(), role: "user", text, time: nowTime(), images }]);
     setError(""); setHovered(null); setSending(true);
-    try { setJob(await omniPost<OmniJob>({ op: "ask", memory_id: memory.id, question: text, date: new Date().toLocaleDateString("en-CA") })); }
-    catch (e) { setError(messageOf(e, "Could not send the question")); }
+    try {
+      const form = new FormData();
+      form.set("op", "ask"); form.set("memory_id", memory.id); form.set("question", text);
+      form.set("date", new Date().toLocaleDateString("en-CA"));
+      images.forEach((image) => image.file && form.append("images", image.file, image.name));
+      setJob(await omniPost<OmniJob>(form));
+    } catch (e) { setError(messageOf(e, "Could not send the question")); }
     finally { setSending(false); }
   }, [busy, structure?.memory]);
 
@@ -97,7 +107,7 @@ export function useOmni() {
     answered.current = job.id;
     const units = new Map(structure?.units.map((unit) => [unit.id, unit]) ?? []), run = job.result?.evidence;
     const cited = (run?.items ?? []).slice(0, 3).flatMap((item) => { const unit = units.get(item.id); return unit ? [unitLabel(unit)] : []; });
-    setMessages((old) => [...old, { id: nextId(), role: "agent", time: nowTime(), text: answer, detail: job.result?.reasoning || undefined,
+    setMessages((old) => [...old, { id: nextId(), role: "agent", time: nowTime(), text: answer,
       evidenceIds: [...cited, ...(run?.graph?.matched.length ? ["KG"] : [])] }]);
   }, [job, structure?.units]);
 
@@ -125,27 +135,18 @@ export function useOmni() {
     return () => { stopped = true; clearTimeout(timer); };
   }, [changing, reload, refreshList]);
 
-  const importFile = useCallback(async (history: boolean, file: File, name: string, date: string, onProgress: (fraction: number) => void) => {
-    const form = new FormData();
-    form.set("op", history ? "import-history" : "import-memory"); form.set("file", file); form.set("name", name || file.name);
-    if (date) form.set("date", date);
-    const created = await upload<OmniMemory>("/api/omni", form, onProgress);
-    await refreshList();
-    await open(created);
-    return created;
-  }, [refreshList, open]);
   const ingest = useCallback(async () => {
     const memory = structure?.memory;
     if (!memory) return;
     const started = await omniPost<OmniJob>({ op: "ingest", memory_id: memory.id });
     setStructure((old) => old && { ...old, memory: { ...old.memory, status: "ingesting", job: started } });
   }, [structure?.memory]);
-  const clear = useCallback(() => { setMessages([]); setHovered(null); if (!jobRunning(job)) setJob(null); }, [job]);
+  const clear = useCallback(() => { setMessages([]); releaseImages(); setHovered(null); if (!jobRunning(job)) setJob(null); }, [job, releaseImages]);
 
   const index = useMemo(() => structure && omniIndex(structure), [structure]);
   return {
     memories, structure, index, opening, error, messages, job, busy, updating, hovered, setHovered,
-    refreshList, open, close, ask, clear, importFile, ingest,
+    refreshList, open, close, ask, clear, ingest,
     pipeline: omniPipeline(job, updating), evidence: job?.result?.evidence ?? null,
     status: running ? job?.phase : sending ? "Sending…" : undefined,
   };
