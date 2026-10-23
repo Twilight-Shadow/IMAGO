@@ -2,16 +2,14 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { isoDate, jobRunning, memoryGet, memoryPost, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
-import type { OmniMemory } from "@/lib/omni";
-import type { OmniState } from "@/lib/use-omni";
-import { BASELINES, type BaselineMemory } from "@/lib/baseline";
+import { baselineCapabilities, baselineUrl, type BaselineMemory } from "@/lib/baseline";
 import type { BaselineState } from "@/lib/use-baseline";
 import { upload } from "@/lib/upload";
 import { Progress } from "./Progress";
 
 type Mode = "history" | "export";
 /** One memory across the console's methods: the copies one import created, or legacy copies sharing a name. */
-type Entry = { key: string; name: string; mira?: SavedMemory; omni?: OmniMemory; others?: Record<string, BaselineMemory> };
+type Entry = { key: string; name: string; mira?: SavedMemory; baselines?: Record<string, BaselineMemory> };
 
 const keyOf = (memory: { group?: string; name: string }) => memory.group ?? `name:${memory.name}`;
 const control = "w-full rounded-xl border border-[#E5E5E5] bg-white px-3.5 py-2.5 text-[13px] text-[#0D0D0D] outline-none transition-colors placeholder:text-[#A3A3A3] focus:border-[#A3A3A3]";
@@ -40,18 +38,18 @@ function MethodPill({ label, state }: { label: string; state: string | null }) {
   </span>;
 }
 
-export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni, baselines }: {
+export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, baselines, onRefreshBaselines }: {
   /** The MIRA-MEM memory that is open */
   miraMemory: SavedMemory | null;
   /** The MIRA-MEM memory being opened */
   opening: string | null;
   onSelectMira: (memory: SavedMemory | null) => Promise<void>;
   onMiraJob: (job: MemoryJob) => void;
-  omni: OmniState;
-  /** MMA, M2A and VisualMem, by their names in the method switch */
+  /** Every baseline, by its name in the method switch. */
   baselines: Record<string, BaselineState>;
+  onRefreshBaselines: () => Promise<void>;
 }) {
-  const others = Object.entries(baselines);
+  const methods = useMemo(() => Object.entries(baselines), [baselines]);
   const [mode, setMode] = useState<Mode>("history");
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
@@ -62,42 +60,33 @@ export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni,
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const { refreshList: refreshOmni } = omni;
-  // Each baseline's refreshList is stable, so the list is reread only when the open memory changes.
-  const [refreshMma, refreshM2a, refreshVisualMem] = ["MMA", "M2A", "VisualMem"].map((label) => baselines[label].refreshList);
   const refresh = useCallback(async () => {
-    const [mira] = await Promise.all([memoryGet<SavedMemory[]>("list"), refreshOmni(), refreshMma(), refreshM2a(), refreshVisualMem()]);
+    const [mira] = await Promise.all([memoryGet<SavedMemory[]>("list"), onRefreshBaselines()]);
     setMiraList(mira);
-  }, [refreshOmni, refreshMma, refreshM2a, refreshVisualMem]);
+  }, [onRefreshBaselines]);
   useEffect(() => { refresh().catch((e) => setError(e.message)); }, [refresh, miraMemory?.revision, miraMemory?.job?.status]);
 
   const entries = useMemo(() => {
     const merged = new Map<string, Entry>();
     for (const memory of miraList) merged.set(keyOf(memory), { key: keyOf(memory), name: memory.name, mira: memory });
-    for (const memory of omni.memories) {
-      const key = keyOf(memory);
-      merged.set(key, { ...(merged.get(key) ?? { key, name: memory.name }), omni: memory });
-    }
-    for (const [label, baseline] of others) for (const memory of baseline.memories) {
+    for (const [label, baseline] of methods) for (const memory of baseline.memories) {
       const key = keyOf(memory), entry = merged.get(key) ?? { key, name: memory.name };
-      merged.set(key, { ...entry, others: { ...entry.others, [label]: memory } });
+      merged.set(key, { ...entry, baselines: { ...entry.baselines, [label]: memory } });
     }
     return [...merged.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-  }, [miraList, omni.memories, others]);
+  }, [miraList, methods]);
 
-  const omniMemory = omni.structure?.memory ?? null;
-  const active = entries.find((e) => (miraMemory && e.mira?.id === miraMemory.id) || (omniMemory && e.omni?.id === omniMemory.id)
-    || others.some(([label, baseline]) => baseline.memory && e.others?.[label]?.id === baseline.memory.id)) ?? null;
-  const othersIngesting = others.some(([, baseline]) => baseline.memory?.job?.action === "ingest" && jobRunning(baseline.memory.job));
+  const active = entries.find((entry) => (miraMemory && entry.mira?.id === miraMemory.id)
+    || methods.some(([label, baseline]) => baseline.memory && entry.baselines?.[label]?.id === baseline.memory.id)) ?? null;
+  const baselinesIngesting = methods.some(([, baseline]) => baseline.memory?.job?.action === "ingest" && jobRunning(baseline.memory.job));
   const miraRunning = jobRunning(miraMemory?.job);
-  const omniIngesting = omniMemory?.job?.action === "ingest" && jobRunning(omniMemory.job);
-  const locked = busy || miraRunning || omniIngesting || othersIngesting || !!opening || !!omni.opening || others.some(([, baseline]) => !!baseline.opening);
+  const locked = busy || miraRunning || baselinesIngesting || !!opening || methods.some(([, baseline]) => !!baseline.opening);
 
   async function open(entry: Entry | null) {
     setError("");
     try {
-      await Promise.all([onSelectMira(entry?.mira ?? null), entry?.omni ? omni.open(entry.omni) : Promise.resolve(omni.close()),
-        ...others.map(([label, baseline]) => { const memory = entry?.others?.[label]; return memory ? baseline.open(memory) : Promise.resolve(baseline.close()); })]);
+      await Promise.all([onSelectMira(entry?.mira ?? null),
+        ...methods.map(([label, baseline]) => { const memory = entry?.baselines?.[label]; return memory ? baseline.open(memory) : Promise.resolve(baseline.close()); })]);
     } catch (e) { setError(e instanceof Error ? e.message : "The memory could not be opened"); }
   }
 
@@ -123,31 +112,36 @@ export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni,
         const group = crypto.randomUUID().replaceAll("-", "");
         const extra: Record<string, string> = { group, ...(fallbackDate ? { date: fallbackDate } : {}) };
         const mira = await send<SavedMemory>("/api/memory", "import-history", "Uploading to MIRA-MEM", extra);
-        const other = await send<OmniMemory>("/api/omni", "import-history", "Uploading to Omni-SimpleMem", extra);
         const copies: Record<string, BaselineMemory> = {};
-        for (const [label] of others) copies[label] = await send<BaselineMemory>("/api/baseline", "import-history", `Uploading to ${label}`, { ...extra, method: BASELINES[label] });
+        for (const [label, baseline] of methods) copies[label] = await send<BaselineMemory>("/api/baseline", "import-history", `Uploading to ${label}`, { ...extra, method: baseline.method });
         await refresh();
-        await open({ key: group, name: mira.name, mira, omni: other, others: copies });
+        await open({ key: group, name: mira.name, mira, baselines: copies });
         setNotice("History imported for every method. Build the memories below.");
       } else {
         // An export belongs to the method that wrote it; a database is always MIRA-MEM's.
-        let opened: Entry;
+        let opened: Entry | null = null;
+        let importedBy = "MIRA-MEM";
+        const failures: string[] = [];
+        const reason = (error: unknown) => error instanceof Error ? error.message : String(error);
         try {
           const mira = await send<SavedMemory>("/api/memory", "import-memory", "Uploading");
           opened = { key: keyOf(mira), name: mira.name, mira };
-        } catch (miraError) {
-          if (!/\.zip$/i.test(file.name)) throw miraError;
-          try {
-            const other = await send<OmniMemory>("/api/omni", "import-memory", "Uploading");
-            opened = { key: keyOf(other), name: other.name, omni: other };
-          } catch (omniError) {
-            const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
-            throw new Error(`Not a memory export of any method. MIRA-MEM: ${reason(miraError)} Omni-SimpleMem: ${reason(omniError)}`);
-          }
+        } catch (error) {
+          if (!/\.zip$/i.test(file.name)) throw error;
+          failures.push(`MIRA-MEM: ${reason(error)}`);
         }
+        for (const [label, baseline] of methods) {
+          if (opened || !baselineCapabilities(baseline.method).memoryArchive) continue;
+          try {
+            const memory = await send<BaselineMemory>("/api/baseline", "import-memory", `Uploading to ${label}`, { method: baseline.method });
+            opened = { key: keyOf(memory), name: memory.name, baselines: { [label]: memory } };
+            importedBy = label;
+          } catch (error) { failures.push(`${label}: ${reason(error)}`); }
+        }
+        if (!opened) throw new Error(`Not a memory export of any supported method. ${failures.join(" ")}`);
         await refresh();
         await open(opened);
-        setNotice(`Memory imported for ${opened.mira ? "MIRA-MEM" : "Omni-SimpleMem"}.`);
+        setNotice(`Memory imported for ${importedBy}.`);
       }
       setFile(null); setName("");
     } catch (e) { setError(e instanceof Error ? e.message : "Import failed"); }
@@ -155,16 +149,14 @@ export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni,
   }
 
   const miraBuildable = !!miraMemory && miraMemory.source === "history" && miraMemory.status !== "ready";
-  const omniBuildable = !!omniMemory && omniMemory.total_turns != null && omniMemory.status !== "ready";
-  const buildableOthers = others.filter(([, baseline]) => baseline.memory && baseline.memory.total_turns != null && baseline.memory.status !== "ready"
+  const buildableBaselines = methods.filter(([, baseline]) => baseline.memory && baseline.memory.total_turns != null && baseline.memory.status !== "ready"
     && !(baseline.memory.job?.action === "ingest" && jobRunning(baseline.memory.job)));
   async function build() {
     setBusy(true); setError("");
     try {
       await Promise.all([
         miraBuildable && !miraRunning ? memoryPost<MemoryJob>({ op: "replay", memory_id: miraMemory!.id }).then(onMiraJob) : null,
-        omniBuildable && !omniIngesting ? omni.ingest() : null,
-        ...buildableOthers.map(([, baseline]) => baseline.ingest()),
+        ...buildableBaselines.map(([, baseline]) => baseline.ingest()),
       ]);
     } catch (e) { setError(e instanceof Error ? e.message : "Could not start building"); }
     finally { setBusy(false); }
@@ -239,25 +231,24 @@ export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni,
             value={miraMemory.job.status === "completed" ? 1 : miraMemory.job.total ? miraMemory.job.completed / miraMemory.job.total : miraRunning ? null : 0} />
             {miraMemory.job.error && <p className="mt-2 text-[12px] text-red-700">{miraMemory.job.error}</p>}</div>}
         </div>
-        <div className="rounded-xl bg-[#FAFAFA] p-3.5">
-          <MethodPill label="Omni-SimpleMem" state={omniMemory?.status ?? null} />
-          {omniMemory && <p className="mt-2 text-[12px] text-[#6E6E6E]">{omniMemory.counts.unit ?? 0} units · {omniMemory.counts.event ?? 0} events{omniMemory.total_turns != null ? ` · ${omniMemory.total_turns} imported rounds` : ""}</p>}
-          {omniMemory?.job?.action === "ingest" && <div className="mt-3"><Progress label={omniMemory.job.phase} detail={omniMemory.job.total ? `${omniMemory.job.completed}/${omniMemory.job.total}` : undefined}
-            value={omniMemory.job.status === "completed" ? 1 : omniMemory.job.total ? omniMemory.job.completed / omniMemory.job.total : null} />
-            {omniMemory.job.error && <p className="mt-2 text-[12px] text-red-700">{omniMemory.job.error}</p>}</div>}
-        </div>
-        {others.map(([label, baseline]) => { const memory = baseline.memory, job = memory?.job;
+        {methods.map(([label, baseline]) => { const memory = baseline.memory, job = memory?.job;
           return <div key={label} className="rounded-xl bg-[#FAFAFA] p-3.5">
-            <MethodPill label={label} state={memory?.status ?? null} />
+            <div className="flex items-center justify-between gap-2">
+              <MethodPill label={label} state={memory?.status ?? null} />
+              {memory?.status === "ready" && baselineCapabilities(baseline.method).memoryArchive && !baseline.busy && !baseline.updating && <a
+                href={baselineUrl(baseline.method, "export", { memory_id: memory.id })}
+                className="inline-flex items-center gap-1 text-[11px] text-[#6E6E6E] hover:text-[#0D0D0D]">
+                <Icon d={ICONS.download} className="h-3.5 w-3.5" />Export</a>}
+            </div>
             {memory && <p className="mt-2 text-[12px] text-[#6E6E6E]">{Object.entries(memory.counts ?? {}).map(([kind, n]) => `${n} ${kind}`).join(" · ") || "Not built yet"}{memory.total_turns != null ? ` · ${memory.total_turns} imported rounds` : ""}</p>}
             {job?.action === "ingest" && <div className="mt-3"><Progress label={job.phase} detail={job.total ? `${job.completed}/${job.total}` : undefined}
               value={job.status === "completed" ? 1 : job.total ? job.completed / job.total : null} />
               {job.error && <p className="mt-2 text-[12px] text-red-700">{job.error}</p>}</div>}
           </div>; })}
       </div>
-      {(miraBuildable || omniBuildable || buildableOthers.length > 0) && <button type="button" disabled={locked} onClick={build}
+      {(miraBuildable || buildableBaselines.length > 0) && <button type="button" disabled={locked} onClick={build}
         className="mt-4 inline-flex items-center gap-2 rounded-full bg-[#0D0D0D] px-5 py-2.5 text-[13px] font-medium text-white hover:bg-[#2F2F2F] disabled:opacity-30">
-        <Icon d={ICONS.play} className="h-4 w-4" />{miraRunning || omniIngesting || othersIngesting ? "Building…" : "Build memories for all methods"}</button>}
+        <Icon d={ICONS.play} className="h-4 w-4" />{miraRunning || baselinesIngesting ? "Building…" : "Build memories for all methods"}</button>}
     </section>}
 
     <section aria-label="Your memories">
@@ -267,14 +258,14 @@ export function ImportPage({ miraMemory, opening, onSelectMira, onMiraJob, omni,
       </div>
       {!entries.length && <p className="rounded-xl border border-dashed border-[#E5E5E5] px-4 py-6 text-center text-[13px] text-[#8F8F8F]">Imported memories will appear here.</p>}
       <div className="overflow-hidden rounded-2xl border border-[#E5E5E5] bg-white">{entries.map((entry, i) => {
-        const current = entry.key === active?.key, openingThis = (entry.mira && opening === entry.mira.id) || (entry.omni && omni.opening === entry.omni.id)
-          || others.some(([label, baseline]) => entry.others?.[label] && baseline.opening === entry.others[label].id);
+        const current = entry.key === active?.key, openingThis = (entry.mira && opening === entry.mira.id)
+          || methods.some(([label, baseline]) => entry.baselines?.[label] && baseline.opening === entry.baselines[label].id);
         return <button key={entry.key} type="button" disabled={locked} onClick={() => open(entry)}
           className={`block w-full px-4 py-3 text-left transition-colors disabled:cursor-not-allowed ${i ? "border-t border-[#F0F0F0]" : ""} ${current ? "bg-[#F4F4F4]" : "hover:bg-[#FAFAFA]"}`}>
           <span className="flex items-center justify-between gap-3">
             <span className="min-w-0 truncate text-[13px] font-medium text-[#0D0D0D]">{entry.name}</span>
-            <span className="flex shrink-0 gap-1.5"><MethodPill label="MIRA" state={entry.mira?.status ?? null} /><MethodPill label="Omni" state={entry.omni?.status ?? null} />
-              {others.map(([label]) => <MethodPill key={label} label={label} state={entry.others?.[label]?.status ?? null} />)}</span>
+            <span className="flex flex-wrap justify-end gap-1.5"><MethodPill label="MIRA" state={entry.mira?.status ?? null} />
+              {methods.map(([label]) => <MethodPill key={label} label={label} state={entry.baselines?.[label]?.status ?? null} />)}</span>
           </span>
           {openingThis && <Progress className="mt-2" label="Opening…" value={null} />}
         </button>;

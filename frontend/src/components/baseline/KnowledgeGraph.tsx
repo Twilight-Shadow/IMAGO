@@ -11,7 +11,7 @@ export type GraphEdge = { id: string; subject: string; object: string; relation:
 
 /** Knowledge-graph entities with their relations, every name and relation label in full. Nodes can be dragged;
  *  a click without dragging selects a node. One line per entity pair, labelled with up to three predicates. */
-export function OmniGraph({ nodes, edges, seeds, onSelect, label, viewHeight }: {
+export function KnowledgeGraph({ nodes, edges, seeds, onSelect, label, viewHeight }: {
   nodes: GraphNode[]; edges: GraphEdge[]; seeds: Set<string>; onSelect?: (id: string) => void; label: string; viewHeight?: number;
 }) {
   const markerId = useId().replace(/:/g, "");

@@ -5,10 +5,12 @@ environments: python -m baselines.model_server --port PORT --cache PATH [--devic
   /v1/embeddings        model "mira-text-embedding": MIRA-MEM's text embedding (Settings.text_embedding_model, 1024-d)
                         model "mira-clip": Long-CLIP-B (512-d) for text, or for an image given as a data/file URL,
                         either as `input` or in the chat-style `messages` some embedding servers accept
-The API key stays here; callers use any key. Vectors are cached in a VectorCache file. Every request is logged as one
+The API key stays here; callers use any key. A chat request that fails on the way upstream (a dropped connection,
+a timeout, 429 or 5xx) is retried with backoff before the caller sees an error. Vectors are cached in a VectorCache file. Every request is logged as one
 JSON line (--usage-log): the model the caller named, the model that served it, and the upstream token usage.
 """
 import argparse
+import asyncio
 import base64
 import json
 import tempfile
@@ -71,12 +73,28 @@ def items_of(body):
     return out
 
 
-def create_app(models, llm_config, thinking, transport=None, usage_log=None):
+def create_app(models, llm_config, thinking, transport=None, usage_log=None, retry_delay=2.0):
     cfg = json.loads(Path(llm_config).read_text(encoding="utf-8-sig"))
     from .omni import api_root
     chat_url, key, model = api_root(cfg["base-url"]) + "/chat/completions", cfg["api-key"].strip(), cfg["model"].strip()
     client = httpx.AsyncClient(timeout=httpx.Timeout(600, connect=15), transport=transport)
     app = FastAPI()
+
+    async def post(body, headers, attempts=5):
+        """The upstream reply, retried on transient failures; the last failure as a 502 for the caller."""
+        for attempt in range(attempts):
+            try:
+                upstream = await client.post(chat_url, json=body, headers=headers)
+                if upstream.status_code != 429 and upstream.status_code < 500:
+                    return upstream
+                failure = f"upstream returned {upstream.status_code}"
+            except httpx.TransportError as error:
+                upstream, failure = None, f"{type(error).__name__}: {error}"
+            if attempt + 1 < attempts:
+                await asyncio.sleep(min(2 ** attempt * retry_delay, 30))
+        if upstream is not None:
+            return upstream
+        return httpx.Response(502, json={"error": {"message": f"The chat model could not be reached ({failure})", "type": "upstream_error"}})
 
     def record(request, **values):
         if usage_log:
@@ -102,7 +120,7 @@ def create_app(models, llm_config, thinking, transport=None, usage_log=None):
             upstream = await client.send(client.build_request("POST", chat_url, json=body, headers=headers), stream=True)
             return StreamingResponse(upstream.aiter_raw(), status_code=upstream.status_code,
                                      media_type=upstream.headers.get("content-type", "text/event-stream"))
-        upstream = await client.post(chat_url, json=body, headers=headers)
+        upstream = await post(body, headers)
         try:
             answer = upstream.json()
             usage, served = answer.get("usage") or {}, answer.get("model") or model

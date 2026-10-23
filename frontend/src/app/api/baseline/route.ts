@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { BASELINES } from "@/lib/baseline";
 import { bridge as run, response, root, type BridgeResult } from "@/lib/bridge";
 
 export const runtime = "nodejs";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 
 const limit = 512 * 1024 * 1024;
 // The baselines served by baselines.web_memory; each keeps its memories under runs/console-memories/<method>.
-const methods = ["mma", "m2a", "visualmem"];
+const methods = Object.values(BASELINES);
 const bridge = (request: Record<string, unknown>): Promise<BridgeResult> => run("baselines.web_memory", request);
 const badMethod = () => NextResponse.json({ ok: false, error: "Unknown memory method" }, { status: 400 });
 
@@ -17,12 +18,14 @@ export async function GET(request: NextRequest) {
   try {
     const params = Object.fromEntries(request.nextUrl.searchParams);
     if (!methods.includes(params.method)) return badMethod();
-    if (!["list", "info", "job", "asset", "service"].includes(params.op)) return NextResponse.json({ ok: false, error: "Unknown operation" }, { status: 400 });
+    if (!["list", "info", "structure", "job", "asset", "export", "service"].includes(params.op)) return NextResponse.json({ ok: false, error: "Unknown operation" }, { status: 400 });
     const result = await bridge(params);
-    if (result.ok && params.op === "asset") {
-      const file = result.data as { path: string; type: string };
+    if (result.ok && (params.op === "asset" || params.op === "export")) {
+      const file = result.data as { path: string; type?: string; filename?: string };
       return new NextResponse(await readFile(file.path), { headers: {
-        "Content-Type": file.type, "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } });
+        "Content-Type": file.type ?? "application/zip", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        ...(file.filename ? { "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.filename)}` } : {}),
+      } });
     }
     return response(result);
   } catch (error) { return response({ ok: false, error: error instanceof Error ? error.message : "Memory request failed", status: 500 }); }
@@ -61,10 +64,10 @@ export async function POST(request: NextRequest) {
         return response(await bridge({ method, op, memory_id: form.get("memory_id"), question: String(form.get("question") ?? ""), date: form.get("date"), images }));
       }
       const file = form.get("file");
-      if (op !== "import-history" || !file || typeof file === "string") return response({ ok: false, error: "Choose a chat history to import", status: 400 });
+      if (!["import-history", "import-memory"].includes(op) || !file || typeof file === "string") return response({ ok: false, error: "Choose a file to import", status: 400 });
       if (!file.size || file.size > limit) return response({ ok: false, error: "Choose a nonempty file smaller than 512 MB", status: 413 });
       const extension = path.extname(file.name).toLowerCase();
-      if (![".json", ".zip"].includes(extension)) return response({ ok: false, error: "Unsupported file format", status: 422 });
+      if (!(op === "import-memory" ? [".zip"] : [".json", ".zip"]).includes(extension)) return response({ ok: false, error: "Unsupported file format", status: 422 });
       return response(await bridge({ method, op, path: await save(file, extension), name: form.get("name") || file.name, date: form.get("date") || null, group: form.get("group") || null }));
     }
     const body = await request.json();

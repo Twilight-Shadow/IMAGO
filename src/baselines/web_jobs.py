@@ -1,5 +1,5 @@
 """Resident console service of one baseline method: python -m baselines.web_jobs METHOD ROOT HOME, run in the
-method's own environment (.venvs/METHOD).
+method's own environment (.venvs/METHOD, or .venv for Omni-SimpleMem).
 
 It starts the local services the method needs (baselines.services), keeps each memory open between questions and runs
 the queued jobs (job.json files written by baselines.web_memory.start_job) one at a time: answering a question, or
@@ -44,11 +44,15 @@ MAX_CONTEXT_IMAGES = 6
 class Retrieval:
     """stages: [{key, label, seconds, summary}] in order; items: [{id, kind, title, text, image, meta, stage, score}],
     image a path inside the memory directory; context: the reader's memory text; images: [(label, absolute path or
-    data URL)]."""
+    data URL)]. details holds method-specific evidence such as graph matches and query-image captions;
+    reader_question optionally includes the method's interpretation of the current message."""
     stages: list
     items: list
     context: str
     images: list = dataclasses.field(default_factory=list)
+    details: dict = dataclasses.field(default_factory=dict)
+    reader_question: str | None = None
+    reader_query_images: bool = True
 
 
 class Stopwatch:
@@ -141,10 +145,15 @@ class Ingestor(threading.Thread):
                 with self.guard:
                     self.active[session.identifier] -= 1
                 self.record(session.identifier, last)
+                self.queue.task_done()
 
 
 def evidence(question, query_images, retrieval, reader=None):
-    return {"question": question, "query_images": query_images, "stages": retrieval.stages, "items": retrieval.items,
+    # Keep method-specific traces available to richer views while every baseline exposes the same pipeline/items.
+    details = dict(retrieval.details)
+    described = {image["id"]: image for image in details.pop("query_images", [])}
+    images = [{**image, **described.get(image["id"], {})} for image in query_images]
+    return {**details, "question": question, "query_images": images, "stages": retrieval.stages, "items": retrieval.items,
             "reader": reader}
 
 
@@ -156,8 +165,9 @@ def reply(name, retrieval, question, images, day, user):
     for label, image in retrieval.images[:MAX_CONTEXT_IMAGES]:
         url = image if str(image).startswith("data:") else data_url(image)
         content += [{"type": "text", "text": f"\n{label}:"}, {"type": "image_url", "image_url": {"url": url}}]
-    content.append({"type": "text", "text": f"\n\nCURRENT MESSAGE | {day} | {user}:\n{question}"})
-    for image in images:
+    reader_question = retrieval.reader_question if retrieval.reader_question is not None else question
+    content.append({"type": "text", "text": f"\n\nCURRENT MESSAGE | {day} | {user}:\n{reader_question}"})
+    for image in images if retrieval.reader_query_images else []:
         content += [{"type": "text", "text": f"\n[attached image {image['id']}]:"}, {"type": "image_url", "image_url": {"url": data_url(image['path'])}}]
     system = MIRA_CHAT_READER.replace("You are Mira,", f"You are {name},", 1)
     response = client.chat.completions.create(model="mira-chat", temperature=0.0,

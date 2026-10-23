@@ -3,15 +3,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, TodoPage, type Page } from "@/components/Sidebar";
 import { ImportPage } from "@/components/ImportPage";
-import { OmniChatPanel } from "@/components/omni/OmniPanels";
 import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
 import { jobRunning, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
-import { useOmni } from "@/lib/use-omni";
-import { useBaseline } from "@/lib/use-baseline";
+import { useBaselines } from "@/lib/use-baseline";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -53,9 +51,7 @@ export default function Home() {
   const releaseChatImages = useCallback(() => { chatImageUrls.current.forEach((url) => URL.revokeObjectURL(url)); chatImageUrls.current.clear(); }, []);
   useEffect(() => releaseChatImages, [releaseChatImages]);
   const pipeline = pipelineFromJob(askJob);
-  const omni = useOmni();
-  const mma = useBaseline("mma"), m2a = useBaseline("m2a"), visualmem = useBaseline("visualmem");
-  const baselines: Record<string, typeof mma> = { MMA: mma, M2A: m2a, VisualMem: visualmem };
+  const { baselines, refreshBaselines } = useBaselines();
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
@@ -183,10 +179,10 @@ export default function Home() {
 
   const mira = method === "MIRA-MEM";
   const baseline = baselines[method] ?? null;
-  const available = mira || method === "Omni-SimpleMem" || !!baseline;
+  const available = mira || !!baseline;
   const chatPanel = mira
     ? <ChatPanel pipeline={pipeline} evidence={evidence} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence} />
-    : baseline ? <BaselineChatPanel name={method} baseline={baseline} /> : <OmniChatPanel omni={omni} />;
+    : baseline ? <BaselineChatPanel key={method} name={method} baseline={baseline} /> : null;
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden md:flex-row">
@@ -235,29 +231,12 @@ export default function Home() {
             onToggleSidebar={() => setSidebarOpen(true)}
           />
         </section>}
-        {method === "Omni-SimpleMem" && <section aria-label="Omni-SimpleMem conversation" className="flex h-full min-w-0 flex-1">
-          <ChatArea
-            agentName="Omni"
-            messages={omni.messages}
-            streamedText=""
-            busy={omni.busy}
-            memoryName={omni.structure?.memory.name}
-            statusText={omni.status}
-            error={omni.error}
-            updating={omni.updating}
-            emptyHint="Answers are retrieved by Omni-SimpleMem, and each exchange is offered to the memory."
-            onHoverEvidence={omni.setHovered}
-            onSend={omni.ask}
-            onClear={omni.clear}
-            onToggleSidebar={() => setSidebarOpen(true)}
-          />
-        </section>}
       </div>
 
       {/* Memory management (MIRA-MEM): one import serves every method */}
       <div className={`${page === "memory" && mira ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
         <MemoryPage
-          importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} onMiraJob={receiveJob} omni={omni} baselines={baselines} />}
+          importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} onMiraJob={receiveJob} baselines={baselines} onRefreshBaselines={refreshBaselines} />}
           architecture={<MiraArchitecture snapshot={snapshot} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty} />} />
       </div>
 

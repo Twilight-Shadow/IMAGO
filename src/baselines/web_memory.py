@@ -1,16 +1,17 @@
-"""Baseline memories of the desktop console (MMA, M2A, VisualMem): python -m baselines.web_memory, called by Next.js
+"""Baseline memories of the desktop console (Omni-SimpleMem, MMA, M2A, VisualMem): python -m baselines.web_memory, called by Next.js
 over stdin/stdout with {"method": ..., "op": ...}.
 
 A memory is runs/console-memories/<method>/<id>/: console.json (name, status, its user's name, the method's counts),
 history/ and turns.json (the imported chat history), memory/ (the method's own stores), chat-images/ (question
 images), job.json (its latest job) and ingest.json (answered exchanges being added). Reading and importing need
 neither models nor the method's packages; questions and ingestion run in the method's resident service
-(baselines.web_jobs), in the method's own environment under .venvs/.
+(baselines.web_jobs), in the main .venv for Omni or the method's environment under .venvs/.
 """
 import contextlib
 import datetime as dt
 import fcntl
 import json
+import importlib
 import mimetypes
 import os
 from pathlib import Path
@@ -26,7 +27,9 @@ from PIL import Image
 
 from mira_mem.web_memory import Conflict, dump, encode, import_group, normalize_history, read_json, safe_extract, stamp
 
-METHODS = {"mma": "MMA", "m2a": "M2A", "visualmem": "VisualMem"}
+METHODS = {"omni": "Omni-SimpleMem", "mma": "MMA", "m2a": "M2A", "visualmem": "VisualMem"}
+FILE_ADAPTERS = {"omni": "baselines.omni_store"}
+ENVIRONMENTS = {"omni": ".venv", **{method: f".venvs/{method}" for method in METHODS if method != "omni"}}
 IMAGE_TYPES = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
 
 
@@ -37,6 +40,8 @@ class BaselineRepository:
         self.root, self.method = Path(root).resolve(), method
         self.home = Path(home or self.root / "runs" / "console-memories" / method).resolve()
         self.home.mkdir(parents=True, exist_ok=True)
+        module = FILE_ADAPTERS.get(method)
+        self.files = importlib.import_module(module).Files(self) if module else None
 
     def directory(self, identifier):
         if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{32}", identifier):
@@ -72,6 +77,8 @@ class BaselineRepository:
     def info(self, identifier):
         directory = self.directory(identifier)
         result = read_json(directory / "console.json")
+        if self.files:
+            result = self.files.enrich_info(identifier, result)
         result.setdefault("counts", {})
         if (directory / "job.json").is_file():
             result["job"] = self.job(identifier)
@@ -92,14 +99,38 @@ class BaselineRepository:
                 continue
         return sorted(results, key=lambda r: r["name"].lower())
 
-    def asset(self, identifier, path):
+    def asset(self, identifier, path=None, unit_id=None):
         """An image of a memory (its history or a question's attachment), by its path inside the memory."""
+        if unit_id is not None:
+            return self.extension("asset", identifier, unit_id)
         directory = self.directory(identifier)
+        if path is None:
+            raise ValueError("An image path or unit ID is required")
         target = (directory / str(path)).resolve()
         allowed = [directory / "history", directory / "chat-images"]
         if not any(target.is_relative_to(base) for base in allowed) or target.suffix.lower() not in IMAGE_TYPES or not target.is_file():
+            if self.files:
+                return self.files.asset_path(identifier, path)
             raise ValueError("This image is unavailable")
         return {"path": str(target), "type": mimetypes.guess_type(target.name)[0] or "application/octet-stream"}
+
+    def extension(self, operation, *args, **kwargs):
+        handler = getattr(self.files, operation, None) if self.files else None
+        if handler is None:
+            raise ValueError(f"{METHODS[self.method]} does not support {operation}")
+        return handler(*args, **kwargs)
+
+    def structure(self, identifier):
+        return self.extension("structure", identifier)
+
+    def adopt(self, source, name, user=None, origin="file", run=None):
+        return self.extension("adopt", source, name, user, origin, run)
+
+    def import_memory(self, path, name):
+        return self.extension("import_memory", path, name)
+
+    def export(self, identifier):
+        return self.extension("export", identifier)
 
     def import_history(self, path, name, default_date=None, group=None):
         identifier, directory = self.create(name, "history", **import_group(group))
@@ -206,9 +237,10 @@ class BaselineRepository:
         path = self.home / "service.json"
         if self.service_alive():
             return read_json(path)
-        python = self.root / ".venvs" / self.method / "bin/python"
+        environment = ENVIRONMENTS[self.method]
+        python = self.root / environment / "bin/python"
         if not python.is_file():
-            raise RuntimeError(f"The {METHODS[self.method]} environment is not installed (.venvs/{self.method})")
+            raise RuntimeError(f"The {METHODS[self.method]} environment is not installed ({environment})")
         with (self.home / "service.log").open("ab") as log:
             process = subprocess.Popen([str(python), "-m", "baselines.web_jobs", self.method, str(self.root), str(self.home)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True, cwd=self.root,
@@ -230,15 +262,20 @@ def main():
         op, identifier = request.get("op"), request.get("memory_id")
         if op == "list":
             result = repo.list()
-        elif op == "import-history":
+        elif op in ("import-history", "import-memory"):
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
                 raise ValueError("Invalid upload location")
-            result = repo.import_history(path, request["name"], request.get("date"), request.get("group"))
+            result = (repo.import_memory(path, request["name"]) if op == "import-memory"
+                      else repo.import_history(path, request["name"], request.get("date"), request.get("group")))
+        elif op == "structure":
+            result = repo.structure(identifier)
+        elif op == "export":
+            result = repo.export(identifier)
         elif op == "info":
             result = repo.info(identifier)
         elif op == "asset":
-            result = repo.asset(identifier, request["path"])
+            result = repo.asset(identifier, request.get("path"), request.get("unit_id"))
         elif op == "job":
             result = repo.job(identifier)
         elif op == "service":

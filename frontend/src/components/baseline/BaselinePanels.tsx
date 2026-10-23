@@ -1,15 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import { baselineAsset, type BaselineFlow, type BaselineItem, type BaselineStage } from "@/lib/baseline";
+import { useMemo, useState } from "react";
+import { baselineAsset, baselineCapabilities, entityGraph, unitLabel, type BaselineFlow, type BaselineItem, type BaselineStage } from "@/lib/baseline";
 import type { BaselineState } from "@/lib/use-baseline";
 import { ImageLightbox, type PreviewImage } from "../ImageLightbox";
 import { StepRow } from "../PipelinePanel";
 import { PipelineSection } from "../SidebarParts";
+import { KnowledgeGraph } from "./KnowledgeGraph";
+import { MemoryUnitCard } from "./MemoryUnitCard";
 
 const seconds = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`);
 
-/** A baseline's query path, drawn like Omni-SimpleMem's: its steps in order, side-by-side steps in boxes, then the
+/** A baseline's query path: its steps in order, side-by-side steps in boxes, then the
  *  reader and the ingestion of the exchange. */
 function FlowPanel({ flow }: { flow: BaselineFlow }) {
   return <div className="relative">
@@ -61,24 +63,53 @@ function Calls({ stages }: { stages: BaselineStage[] }) {
 
 function BaselineEvidence({ name, baseline }: { name: string; baseline: BaselineState }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
-  const run = baseline.evidence, memoryId = baseline.memory?.id;
-  const image = (path: string | null) => (path && memoryId ? baselineAsset(baseline.method, memoryId, path) : null);
+  const [kind, setKind] = useState<"memories" | "graph">("memories");
+  const run = baseline.evidence, memoryId = baseline.memory?.id, structure = baseline.structure, index = baseline.index;
+  const stages = run?.stages ?? [], items = run?.items ?? [], queryImages = run?.query_images ?? [];
+  const graph = useMemo(() => {
+    if (!run?.graph || !structure || !index) return null;
+    const relations = new Map(structure.relations.map((relation) => [relation.id, relation]));
+    return { ...entityGraph(index, [...run.graph.matched, ...run.graph.related.map((node) => node.id)],
+      run.graph.relations.flatMap((id) => relations.get(id) ?? [])), seeds: new Set(run.graph.matched) };
+  }, [run, structure, index]);
+  const image = (path?: string | null) => (path && memoryId ? baselineAsset(baseline.method, memoryId, path) : null);
   let body: React.ReactNode;
   if (!baseline.memory) body = <Empty>Open a memory under Memory Management (MIRA-MEM).</Empty>;
   else if (!run) body = <Empty>Ask a question to see what {name} retrieves.</Empty>;
+  else if (kind === "graph") body = !graph?.nodes.length ? <Empty>No knowledge-graph entity matched this question.</Empty>
+    : <article id="ev-KG" onMouseEnter={() => baseline.setHovered("KG")} onMouseLeave={() => baseline.setHovered(null)}
+      className={`rounded-xl ${baseline.hovered === "KG" ? "ring-2 ring-[#E8A33D]/50" : ""}`}>
+      <KnowledgeGraph key={graph.nodes.map((node) => node.id).join("|")} nodes={graph.nodes} edges={graph.edges} seeds={graph.seeds}
+        label="Knowledge-graph entities matched by the question and their neighbours" />
+    </article>;
   else body = <>
-    {run.query_images.some((query) => query.image) && <div className="flex flex-wrap gap-2 rounded-xl border border-ink-line bg-[#EFF0F1] p-3">
-      <span className="w-full font-mono text-[10px] uppercase tracking-wider text-mist">Query images</span>
-      {/* eslint-disable-next-line @next/next/no-img-element */}
-      {run.query_images.map((query) => image(query.image) && <img key={query.id} src={image(query.image)!} alt="Question image" className="h-14 w-14 rounded-md border border-ink-line object-cover" />)}
+    {queryImages.length > 0 && <div className="space-y-2 rounded-xl border border-ink-line bg-[#EFF0F1] p-3">
+      <span className="font-mono text-[10px] uppercase tracking-wider text-mist">Query images</span>
+      {queryImages.map((query) => <div key={query.id} className="flex items-start gap-2">
+        {image(query.image) && <button type="button" aria-label="Open question image" onClick={() => setPreview({ src: image(query.image)!, caption: query.caption ?? "Question image" })}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={image(query.image)!} alt="Question image" className="h-14 w-14 rounded-md border border-ink-line object-cover" />
+        </button>}
+        {query.caption && <p className="min-w-0 text-[12px] leading-relaxed text-[#34373B]">{query.caption}</p>}
+      </div>)}
     </div>}
-    {run.stages.length > 0 && <Calls stages={run.stages} />}
-    {run.items.length === 0 ? <Empty>{name} retrieved no memories for this question.</Empty>
-      : run.items.map((item, i) => <Evidence key={item.id} item={item} rank={i + 1} stage={run.stages.find((s) => s.key === item.stage)?.label}
-        src={image(item.image)} hovered={baseline.hovered === item.id} onHover={baseline.setHovered} onImage={setPreview} />)}
+    {stages.length > 0 && <Calls stages={stages} />}
+    {items.length === 0 ? <Empty>{name} retrieved no memories for this question.</Empty>
+      : items.map((item, i) => {
+        const unit = index?.units.get(item.id);
+        return unit ? <MemoryUnitCard key={item.id} unit={unit} rank={i + 1} highlighted={baseline.hovered === unitLabel(unit)}
+          onHover={baseline.setHovered} onImage={setPreview} />
+          : <Evidence key={item.id} item={item} rank={i + 1} stage={stages.find((stage) => stage.key === item.stage)?.label}
+            src={image(item.image)} hovered={baseline.hovered === item.id} onHover={baseline.setHovered} onImage={setPreview} />;
+      })}
   </>;
   return <div>
-    <h3 className="text-[13px] font-medium text-[#1F2023]">Retrieved memories<span className="ml-2 text-[10px] text-mist">{run?.items.length ?? 0}</span></h3>
+    {baselineCapabilities(baseline.method).structure ? <div className="flex gap-1 rounded-lg bg-[#EAEBEC] p-1">
+      {(["memories", "graph"] as const).map((tab) => <button type="button" key={tab} aria-pressed={kind === tab} onClick={() => setKind(tab)}
+        className={`flex-1 rounded-md px-3 py-2 text-[12px] ${kind === tab ? "bg-[#DADBDE] text-[#1F2023]" : "text-[#60656C] hover:text-[#0D0D0D]"}`}>
+        {tab === "memories" ? "Memories" : "Graph"}<span className="ml-2 text-[10px] opacity-60">{tab === "memories" ? items.length : graph?.nodes.length ?? 0}</span>
+      </button>)}
+    </div> : <h3 className="text-[13px] font-medium text-[#1F2023]">Retrieved memories<span className="ml-2 text-[10px] text-mist">{items.length}</span></h3>}
     <div className="mt-3 space-y-3">{body}</div>
     {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
   </div>;
@@ -88,7 +119,7 @@ function Evidence({ item, rank, stage, src, hovered, onHover, onImage }: {
   item: BaselineItem; rank: number; stage?: string; src: string | null; hovered: boolean;
   onHover: (id: string | null) => void; onImage: (image: PreviewImage) => void;
 }) {
-  return <article onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)}
+  return <article id={`ev-${item.id}`} data-evidence-note={item.id} onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)}
     className={`overflow-hidden rounded-xl border bg-[#F5F2EB] text-[#293444] ${hovered ? "border-[#E8A33D] ring-2 ring-[#E8A33D]/30" : "border-[#D5D3CD]"}`}>
     <header className="border-b border-[#DCDAD3] px-4 pb-2.5 pt-3">
       <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
