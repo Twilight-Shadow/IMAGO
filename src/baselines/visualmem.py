@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT / "third_party/VisualMem"))
 
 from src import client_wrapper, qdrant, visualmem_utils  # noqa: E402
 
-TOP_K = 5
+from .retrieval_limits import TOP_K
 visualmem_utils.AI_RESPONSE_LOG = os.devnull         # VisualMem appends every prompt and reply to a log file
 
 
@@ -78,7 +78,11 @@ class LocalQdrant(qdrant.QdrantManager):
 class LocalMemos:
     """VisualMem's text backend (MemosApiOnlineClient's add and search) on the local MemOS server."""
 
+    def __init__(self, user_id=None):
+        self.user_id = user_id
+
     def add(self, messages, user_id, conv_id=None, batch_size=9999):
+        user_id = self.user_id or user_id
         for i in range(0, len(messages), batch_size):
             response = requests.post(f"{services.MEMOS}/product/add", timeout=3600, json={
                 "user_id": user_id, "writable_cube_ids": [user_id], "session_id": conv_id, "messages": messages[i:i + batch_size],
@@ -86,6 +90,7 @@ class LocalMemos:
             response.raise_for_status()
 
     def search(self, query, user_id, top_k):
+        user_id = self.user_id or user_id
         response = requests.post(f"{services.MEMOS}/product/search", timeout=600, json={
             "query": query, "user_id": user_id, "readable_cube_ids": [user_id], "mode": "fast", "top_k": top_k,
             "include_preference": False})
@@ -111,10 +116,13 @@ class Memory:
         self.directory, store = Path(directory), Path(directory) / "memory"
         store.mkdir(exist_ok=True)
         self.user_id = f"visualmem_{info['id']}"
-        self.memos = LocalMemos()
+        # Local visual stores are isolated by directory; copied native collection
+        # names stay intact. MemOS uses a separate, new namespace for each import.
+        self.visual_user_id = info.get("visual_store_user_id") or self.user_id
+        self.memos = LocalMemos(self.user_id)
         self.client = client_wrapper.VisualMemClient(llm_client=None, memos_client=self.memos, memory_dir=str(store))
         client_wrapper.QdrantManager = lambda collection_name: LocalQdrant(store / "qdrant", collection_name=collection_name)
-        self.store = self.client.get_store(self.user_id)
+        self.store = self.client.get_store(self.visual_user_id)
         self.store.llm_client = object()          # VisualMem only checks that a client is set; calls go to the gateway
         self.pending, self.trace = [], None
         self._record()
@@ -163,7 +171,7 @@ class Memory:
         wrap(self.memos, "search", text)
 
     def _add(self, messages, conversation):
-        self.client.add(messages=messages, user_id=self.user_id, conv_id=conversation, batch_size=len(messages), window_size="full")
+        self.client.add(messages=messages, user_id=self.visual_user_id, conv_id=conversation, batch_size=len(messages), window_size="full")
 
     def ingest(self, turn, following=None):
         self.pending += side("user", turn["user"], turn["user_images"], turn["date"])
@@ -177,7 +185,7 @@ class Memory:
     def retrieve(self, question, images, day, user):
         self.trace, self.items = Stopwatch(), []
         try:
-            result = self.client.search(query=question, user_id=self.user_id, top_k=TOP_K,
+            result = self.client.search(query=question, user_id=self.visual_user_id, top_k=TOP_K,
                                         question_images=[image["path"] for image in images] or None)
         finally:
             trace, self.trace = self.trace, None

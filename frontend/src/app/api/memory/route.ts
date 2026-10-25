@@ -14,7 +14,7 @@ const bridge = (request: Record<string, unknown>): Promise<BridgeResult> => run(
 export async function GET(request: NextRequest) {
   try {
     const params = Object.fromEntries(request.nextUrl.searchParams);
-    if (!["list", "info", "graph", "record", "job", "asset", "export", "service"].includes(params.op)) return NextResponse.json({ ok: false, error: "Unknown operation" }, { status: 400 });
+    if (!["list", "info", "graph", "record", "job", "asset", "export", "service", "demo", "insights"].includes(params.op)) return NextResponse.json({ ok: false, error: "Unknown operation" }, { status: 400 });
     const result = await bridge(params);
     if (result.ok && (params.op === "asset" || params.op === "export")) {
       const file = result.data as { path: string; type?: string; filename?: string };
@@ -65,7 +65,7 @@ export async function POST(request: NextRequest) {
       return response(await bridge({ op, path: await save(file, extension), name: form.get("name") || file.name, date: form.get("date") || null, group: form.get("group") || null }));
     }
     const body = await request.json();
-    if (!["revise", "replay", "ask"].includes(body.op)) return response({ ok: false, error: "Unsupported operation", status: 400 });
+    if (!["revise", "replay", "ask", "demo-open", "insights-refresh", "todo-update"].includes(body.op)) return response({ ok: false, error: "Unsupported operation", status: 400 });
     return response(await bridge(body));
   } catch (error) { return response({ ok: false, error: error instanceof Error ? error.message : "Memory request failed", status: 500 }); }
   // Accepted chat images were moved into the memory; anything left in incoming is removed.

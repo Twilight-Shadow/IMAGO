@@ -23,11 +23,11 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
       const showImage = !!memoryId && image.stored && shown.has(image.id);
       const src = showImage ? memoryAsset(memoryId!, image.id) : '';
       return <figure key={image.id} data-evidence-image={image.id} className="space-y-1.5">
-        {showImage && <button type="button" aria-label={`Open image ${image.id}`} onClick={() => onImage({ src, caption: `Image ${image.id} · ${image.caption}` })} className="block w-full overflow-hidden rounded-lg border border-[#D9D5CB] bg-[#E9E5DD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D0CECB]">
+        {showImage && <button type="button" aria-label="Open conversation image" onClick={() => onImage({ src, caption: image.caption || "Conversation image" })} className="block w-full overflow-hidden rounded-lg border border-[#D9D5CB] bg-[#E9E5DD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D0CECB]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={src} alt={image.caption || image.id} loading="lazy" className="h-44 w-full object-contain" />
+          <img src={src} alt={image.caption || "Conversation image"} loading="lazy" className="h-44 w-full object-contain" />
         </button>}
-        <figcaption className="text-[10px] leading-relaxed text-[#74766E]"><span className="mr-1 font-medium text-[#91764C]">Image {image.id}</span>{image.caption ? ` · ${image.caption}` : ''}</figcaption>
+        <figcaption className="text-[10px] leading-relaxed text-[#74766E]"><span className="mr-1 font-medium text-[#91764C]">Image</span>{image.caption ? ` · ${image.caption}` : ''}</figcaption>
       </figure>;
     })}</div>}
   </>;
@@ -36,16 +36,15 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
 function ConversationNote({ note, evidence, memoryId, highlighted, onHover, onImage }: { note: FactualNote; evidence: RetrievalEvidence; memoryId: string | null } & NoteEvents) {
   const first = note.turns[0], last = note.turns[note.turns.length - 1];
   const shown = new Set([...evidence.factual.retrieved_images, ...evidence.factual.images.map((hit) => hit.image_id)]);
-  return <article id={`ev-${note.id}`} data-evidence-note={note.id} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`overflow-hidden rounded-xl border bg-[#F5F2EB] text-[#293444] shadow-lg ${highlighted ? 'border-[#E8A33D] ring-2 ring-[#E8A33D]/30' : 'border-[#D5D3CD]'}`}>
+  return <article id={`ev-${note.id}`} data-evidence-note={note.id} data-used-in-answer={note.used} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`overflow-hidden rounded-xl border bg-[#F5F2EB] text-[#293444] shadow-sm ${highlighted ? 'border-[#C57D52] ring-2 ring-[#C57D52]/20' : 'border-[#D5D3CD]'}`}>
     <header className="border-b border-[#DCDAD3] px-4 pb-3 pt-4">
-      <div className="mb-2 flex items-center justify-between gap-2 text-[10px]"><span className="rounded bg-[#DCE8ED] px-2 py-0.5 font-mono font-semibold text-[#476477]">{note.id} · Conversation</span><span className="text-[#7A817F]">{note.turns.length} turns</span></div>
-      <h3 className="text-[15px] font-semibold leading-snug tracking-tight text-[#263447]">Session {note.sessionId}</h3>
-      <p className="mt-2 text-[10px] text-[#747D83]"><time dateTime={first.date}>{noteDate(first.date)}</time>{last.date !== first.date ? ` – ${noteDate(last.date)}` : ''} · turns {first.id}{note.turns.length > 1 ? ` – ${last.id}` : ''}</p>
+      <div className="mb-2 flex items-center justify-between gap-2 text-[10px]"><span className="rounded bg-[#DCE8ED] px-2 py-0.5 font-mono font-semibold text-[#476477]">{note.id} · Conversation</span></div>
+      <p className="mt-2 text-[10px] text-[#747D83]"><time dateTime={first.date}>{noteDate(first.date)}</time>{last.date !== first.date ? ` – ${noteDate(last.date)}` : ''}</p>
     </header>
     <div className="px-4 py-1">{note.turns.map((turn) => {
       const direct = !!(turn.factRanks.length || turn.imageRanks.length || turn.reasons?.some((r) => r.kind !== 'neighbor'));
       return <section key={turn.id} data-provenance-turn={turn.id} className="border-b border-[#DEDDD6] py-3 last:border-0">
-        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[9px]"><span className={`mr-auto font-mono ${direct ? 'text-[#4C6576]' : 'text-[#797F78]'}`}>{turn.id} · {turn.date.slice(0, 10)}</span>
+        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[9px]"><span className={`mr-auto font-mono ${direct ? 'text-[#4C6576]' : 'text-[#797F78]'}`}>{turn.date.slice(0, 10)}</span>
           {turn.factRanks.map((rank) => <span key={`f${rank}`} title={evidence.factual.facts[rank - 1]?.text} className="rounded bg-[#DEE9EF] px-1.5 py-0.5 text-[#49697E]">Fact #{rank}</span>)}
           {turn.imageRanks.map((rank) => <span key={`i${rank}`} className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Image #{rank}</span>)}
           {!turn.factRanks.length && !turn.imageRanks.length && turn.reasons?.some((r) => r.kind === 'image_alignment' || r.kind === 'image') && <span className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Linked image</span>}
@@ -61,7 +60,11 @@ type Point = { x: number; y: number };
 
 function CommunityGraph({ note, edges, crops, memoryId, onImage }: { note: CommunityNote; edges: CommunityEdge[]; crops: Record<string, { image_id: string; crop_id: string }[]>; memoryId: string | null; onImage: (image: PreviewImage) => void }) {
   const markerId = useId().replace(/:/g, '');
-  const layout = useMemo(() => layoutCommunity(note.entities, note.seeds, edges, memoryId ? crops : {}), [note, edges, crops, memoryId]);
+  // Membership arrows communicate group → entity; the inference graph stays undirected.
+  const layout = useMemo(() => layoutCommunity(note.entities, note.seeds,
+    edges.map((edge) => edge.kind === 'association' || edge.relation === 'associate with' ? { ...edge, directed: true } : edge),
+    memoryId ? crops : {}), [note, edges, crops, memoryId]);
+  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
   // Nodes can be dragged; edges and labels follow. A click on a thumbnail (no drag) opens the image.
   const svg = useRef<SVGSVGElement>(null);
   const [moved, setMoved] = useState<Record<string, Point>>({});
@@ -95,31 +98,46 @@ function CommunityGraph({ note, edges, crops, memoryId, onImage }: { note: Commu
     if (!d.travelled && d.crop) onImage(d.crop);
   }
   return <GraphViewport width={layout.width} height={layout.height} fit resetKey={note.entities.map((e) => e.id).join('|')} viewHeight={Math.min(460, Math.max(260, layout.height + 40))}>
-    <svg ref={svg} width={layout.width} height={layout.height} overflow="visible" role="img" aria-label="ECHO community: entities and the relations between them">
-      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#7FA2B4" strokeWidth="1.6" /></marker></defs>
+    <svg ref={svg} width={layout.width} height={layout.height} overflow="visible" role="img" aria-label="ECHO community: entities, episodes, segments and their connections">
+      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#9AA4AD" strokeWidth="1.6" /></marker></defs>
       {layout.edges.map((edge) => {
         const a = at(edge.a), b = at(edge.b);
         const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, gap = 8;
         const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-        return <g key={edge.key}><title>{edge.title}</title>
-          <line x1={a.x + dx / d * gap} y1={a.y + dy / d * gap} x2={b.x - dx / d * gap} y2={b.y - dy / d * gap} stroke="#5F8093" strokeWidth="1.2"
+        const association = edge.lines.join(" ") === "associate with";
+        return <g key={edge.key} className="group cursor-pointer" style={{ outline: "none" }} tabIndex={association ? 0 : undefined}
+          role={association ? "button" : undefined} aria-pressed={association ? selectedEdge === edge.key : undefined}
+          aria-label={association ? edge.title : undefined} data-edge-kind={association ? "association" : "fact"}
+          data-arrow-target={association ? (edge.a.kind === 'entity' ? edge.a.id : edge.b.id) : undefined}
+          onPointerDown={association ? (event) => { event.stopPropagation(); event.preventDefault(); } : undefined}
+          onClick={association ? () => setSelectedEdge((old) => old === edge.key ? null : edge.key) : undefined}
+          onKeyDown={association ? (event) => {
+            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setSelectedEdge((old) => old === edge.key ? null : edge.key); }
+            else if (event.key === 'Escape') { event.stopPropagation(); setSelectedEdge(null); }
+          } : undefined}>
+          <title>{edge.title}</title>
+          {association && <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth="12" />}
+          <line x1={a.x + dx / d * gap} y1={a.y + dy / d * gap} x2={b.x - dx / d * gap} y2={b.y - dy / d * gap} stroke={association && selectedEdge === edge.key ? '#8D6E52' : '#9AA4AD'} strokeWidth={association && selectedEdge === edge.key ? 1.8 : 1.2}
             markerEnd={edge.arrow === 'ab' ? `url(#${markerId})` : undefined} markerStart={edge.arrow === 'ba' ? `url(#${markerId})` : undefined} />
-          <text x={mx} y={my - (edge.lines.length - 1) * EDGE_LINE / 2} textAnchor="middle" dominantBaseline="middle" fontSize={EDGE_FONT} fill="#A9C7D3" stroke="#111927" strokeWidth="4" strokeLinejoin="round" paintOrder="stroke">
+          <text className={association && selectedEdge !== edge.key ? "pointer-events-none opacity-0 group-hover:opacity-100 group-focus:opacity-100" : "pointer-events-none"} x={mx} y={my - (edge.lines.length - 1) * EDGE_LINE / 2} textAnchor="middle" dominantBaseline="middle" fontSize={EDGE_FONT} fill="#4B5560" stroke="#F2F2F3" strokeWidth="4" strokeLinejoin="round" paintOrder="stroke">
             {edge.lines.map((line, i) => <tspan key={i} x={mx} dy={i ? EDGE_LINE : 0}>{line}</tspan>)}
           </text></g>;
       })}
       {layout.nodes.map((node) => {
         const { x, y } = at(node);
         const crop = node.crop && memoryId ? { src: memoryAsset(memoryId, node.crop.image_id, node.crop.crop_id), caption: `${node.name} · region of image ${node.crop.image_id}` } : null;
-        return <g key={node.id} className="cursor-grab active:cursor-grabbing" onPointerDown={(event) => grab(event, node, crop)} onPointerMove={follow} onPointerUp={release} onPointerCancel={() => { drag.current = null; }}>
+        return <g key={node.id} data-community-node={node.kind} data-community-node-id={node.id} className="cursor-grab active:cursor-grabbing" onPointerDown={(event) => grab(event, node, crop)} onPointerMove={follow} onPointerUp={release} onPointerCancel={() => { drag.current = null; }}>
           <title>{`${node.name} · score ${node.score.toFixed(3)}${node.seed ? ' · seed' : ''}`}</title>
           {crop && <g data-crop role="button" tabIndex={0} aria-label={`Open visual reference for ${node.name}`} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onImage(crop); } }} className="outline-none focus-visible:opacity-70">
-            <rect x={x - 15} y={y - 35} width="30" height="24" rx="3" fill="#22394B" stroke={node.seed ? '#E8A33D' : '#D8BA83'} />
+            <rect x={x - 15} y={y - 35} width="30" height="24" rx="3" fill="#E9E5DD" stroke={node.seed ? '#E8A33D' : '#D8BA83'} />
             <image href={crop.src} x={x - 14} y={y - 34} width="28" height="22" preserveAspectRatio="xMidYMid meet" />
           </g>}
-          <circle cx={x} cy={y} r={node.seed ? 5 : 4} fill={node.seed ? '#E8A33D' : '#8CC9BB'} />
+          {node.kind === 'entity'
+            ? <circle cx={x} cy={y} r={node.seed ? 5 : 4} fill={node.seed ? '#E8A33D' : '#3E9C86'} />
+            : <rect x={x - 5} y={y - 5} width="10" height="10" rx={node.kind === 'segment' ? 2 : 0}
+              transform={node.kind === 'episode' ? `rotate(45 ${x} ${y})` : undefined} fill={node.seed ? '#E8A33D' : node.kind === 'segment' ? '#6685B4' : '#9375AD'} />}
           <circle cx={x} cy={y} r="11" fill="transparent" />
-          <text x={x} y={y + 10} textAnchor="middle" dominantBaseline="hanging" fontSize={LABEL_FONT} fontWeight={node.seed ? 600 : 400} fill={node.seed ? '#F3CF8E' : '#DCE6EE'}>
+          <text x={x} y={y + 10} textAnchor="middle" dominantBaseline="hanging" fontSize={LABEL_FONT} fontWeight={node.seed ? 600 : 400} fill={node.seed ? '#9A5B0A' : '#1F2328'}>
             {node.lines.map((line, i) => <tspan key={i} x={x} dy={i ? LABEL_LINE : 0}>{line}</tspan>)}
           </text></g>;
       })}
@@ -131,6 +149,10 @@ function BackgroundNote({ note, evidence, memoryId, highlighted, onHover, onImag
   const bg = evidence.background!;
   return <article id={`ev-${note.id}`} data-community-note={note.id} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`rounded-xl ${highlighted ? 'ring-2 ring-[#E8A33D]/50' : ''}`}>
     <CommunityGraph key={note.entities.map((e) => e.id).join('|')} note={note} edges={bg.edges ?? []} crops={bg.crops ?? {}} memoryId={memoryId} onImage={onImage} />
+    {bg.edges?.some((edge) => edge.kind === "association") && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-[#66717B]" aria-label="Community graph legend">
+      <span>● Entity</span><span>◇ Episode</span><span>□ Segment</span>
+      <span>Group → entity: associate with</span>
+    </div>}
   </article>;
 }
 

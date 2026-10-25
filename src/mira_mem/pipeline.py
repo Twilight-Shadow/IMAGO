@@ -1,13 +1,13 @@
 """Incremental replay and online QA share the same visibility and commit protocol."""
 import copy
 import time
-from .context import render_extraction, qa_context, qa_parts
+from .context import render_extraction, qa_context, qa_parts, factual_source_blocks, label_factual_parts
 from .dataset import user_view, check_source_turn, check_replay_prefix
 from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
-from .prompts import CHAT_READER, EXTRACTOR, READER
+from .prompts import CHAT_READER, CONSOLE_READER, EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
-from .answers import parse_answer, ANSWER_PROTOCOL, CHAT_PROTOCOL
+from .answers import parse_answer, parse_console_reply, ANSWER_PROTOCOL, CHAT_PROTOCOL, CONSOLE_PROTOCOL
 from .retrieval import RETRIEVAL_VERSION
 from .prompts import PLANNER
 from .invariants import assert_fact_backed_graph
@@ -188,20 +188,29 @@ class MemorySystem:
         if finish:
             self.flush("replay_end")
 
-    def answer(self, current, persist=False, conversational=False):
-        """Evaluation answers use READER's Answer: line; conversational replies are the whole message."""
+    def answer(self, current, persist=False, conversational=False, evidence_reporting=False):
+        """Console usage reports are opt-in; evaluation and legacy chat protocols stay unchanged."""
+        if evidence_reporting and not conversational:
+            raise ValueError("Evidence reporting requires a conversational reply")
         trace = self.prepare(current, answering=True)
         prompt, protocol = (CHAT_READER, CHAT_PROTOCOL) if conversational else (READER, ANSWER_PROTOCOL)
-        raw = self.gateway.complete("reader", prompt, trace["qa_parts"], json_output=False)
+        parts, presented = trace["qa_parts"], []
+        if evidence_reporting:
+            prompt, protocol = CONSOLE_READER, CONSOLE_PROTOCOL
+            parts, presented = label_factual_parts(parts, factual_source_blocks(trace.get("background", [])))
+        raw = self.gateway.complete("reader", prompt, parts, json_output=False)
         # Save even malformed output before parsing; never retry with another LLM call.
         record = {"id": current["id"], "raw_output": raw, "protocol": protocol}
         self.store.put("reader_output", current["id"], record)
         if conversational and not raw.strip():
             raise ValueError("Reader returned an empty reply")
         answer = raw.strip() if conversational else parse_answer(raw)
+        if evidence_reporting:
+            answer, used = parse_console_reply(raw, presented)
+            trace = {**trace, "used_factual_ids": used, "presented_factual_ids": presented}
         trace = {**trace, "reader_output": raw, "parsed_answer": answer, "answer_protocol": protocol}
         if persist:
-            turn = {**current, "assistant": raw, "assistant_images": []}
+            turn = {**current, "assistant": answer if evidence_reporting else raw, "assistant_images": []}
             self.append_completed(turn, trace)
         return answer, trace
 

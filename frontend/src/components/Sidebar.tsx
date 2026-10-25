@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PipelinePanel } from "./PipelinePanel";
 import { EvidencePanel } from "./EvidencePanel";
 import { StoredMemoryPanel } from "./StoredMemoryPanel";
@@ -13,7 +13,7 @@ export type Page = "chat" | "memory" | "todo";
 
 const PAGES: { id: Page; label: string; icon: React.ReactNode }[] = [
   { id: "chat", label: "Chat", icon: <path d="M4 5h16v10H9l-5 4V5Z" /> },
-  { id: "memory", label: "Memory Management", icon: <><ellipse cx="12" cy="6" rx="7" ry="2.5" /><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6" /></> },
+  { id: "memory", label: "Memory", icon: <><ellipse cx="12" cy="6" rx="7" ry="2.5" /><path d="M5 6v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V6M5 12v6c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5v-6" /></> },
   { id: "todo", label: "TODO", icon: <path d="M5 6h14M5 12h14M5 18h9" /> },
 ];
 
@@ -70,7 +70,7 @@ export function NavRail({ method, onMethodChange, page, onPage, locked }: {
   locked: boolean;
 }) {
   return (
-    <nav aria-label="Console" className="flex shrink-0 flex-col border-ink-line bg-ink-950 md:h-full md:w-[220px] md:border-r">
+    <nav aria-label="Console" className="flex shrink-0 flex-col border-ink-line bg-ink-950 md:h-full md:w-[204px] md:border-r">
       <div className="flex items-center gap-2 border-b border-ink-line px-4 py-3">
         <MethodMenu method={method} onChange={onMethodChange} disabled={locked} />
         <span className="inline-block h-2.5 w-2.5 rounded-[3px] bg-signal" aria-hidden />
@@ -84,25 +84,32 @@ export function NavRail({ method, onMethodChange, page, onPage, locked }: {
           return <button key={item.id} type="button" aria-current={active ? "page" : undefined} disabled={(locked && !active) || !offered} onClick={() => onPage(item.id)}
             title={!offered ? `${item.label} is available for MIRA-MEM` : locked && !active ? "Save or discard your memory edits first" : item.label}
             className={`flex flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40 md:flex-none ${
-              active ? "bg-[#ECECEC] text-[#0D0D0D]" : "text-[#4D5157] hover:bg-ink-800 hover:text-[#1F2023]"}`}>
+              active ? "bg-[#E9E2D8] text-[#564431]" : "text-[#4D5157] hover:bg-ink-800 hover:text-[#1F2023]"}`}>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>{item.icon}</svg>
             <span className="truncate">{item.label}</span>
           </button>;
         })}
       </div>
+      <div className="mt-auto hidden px-5 pb-5 pt-8 md:block"><div className="border-t border-ink-line pt-4 text-[10px] leading-5 text-[#A3927E]">Current memory<span className="block text-[#BCAD9B]">MIRA-MEM · Research demo</span></div></div>
     </nav>
   );
 }
 
 /** MIRA-MEM beside the conversation: the retrieval pipeline above the evidence of the latest question. */
-export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHoverEvidence }: {
+export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHoverEvidence, inspection, onLatestEvidence }: {
+  inspection?: boolean; onLatestEvidence?: () => void;
   pipeline: PipelineState; evidence: RetrievalEvidence | null; memoryId: string | null;
   hoveredEvidence: string | null; onHoverEvidence: (id: string | null) => void;
 }) {
   const [evidenceKind, setEvidenceKind] = useState<EvidenceKind>("factual");
+  useEffect(() => {
+    if (hoveredEvidence?.startsWith("F")) setEvidenceKind("factual");
+    else if (hoveredEvidence?.startsWith("B")) setEvidenceKind("background");
+  }, [hoveredEvidence]);
   return (
     <div className="flex h-full flex-col bg-ink-900">
-      <PipelineSection steps={{ ...pipeline }} idle={!evidence}><PipelinePanel state={pipeline} /></PipelineSection>
+      {inspection ? <div className="flex items-center justify-between gap-3 border-b border-ink-line px-5 py-4 text-[11px] text-[#8B7763]"><span>Evidence for selected answer</span><button type="button" onClick={onLatestEvidence} className="rounded-md border border-ink-line px-2 py-1 hover:bg-ink-800">Latest question</button></div>
+        : <PipelineSection steps={{ ...pipeline }} idle={!evidence}><PipelinePanel state={pipeline} /></PipelineSection>}
       <div className="min-h-0 flex-1 overflow-y-auto scroll-dark px-5 pb-4 pt-3">
         <EvidencePanel evidence={evidence} memoryId={memoryId} activeKind={evidenceKind} onSelectKind={setEvidenceKind}
           hoveredEvidence={hoveredEvidence} onHoverEvidence={onHoverEvidence} />
@@ -119,8 +126,8 @@ export function MemoryPage({ importer, architecture }: { importer: React.ReactNo
   const shown = architecture ? tab : "import";
   const tabs: { id: MemoryTab; label: string }[] = [{ id: "import", label: "Import memory" }, { id: "architecture", label: "Memory architecture" }];
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col bg-white">
-      {architecture && <div role="tablist" aria-label="Memory management" className="flex gap-1 border-b border-[#E5E5E5] px-6 pt-3">
+    <div className="flex h-full min-w-0 flex-1 flex-col bg-paper">
+      {architecture && <div role="tablist" aria-label="Memory management" className="flex gap-1 border-b border-paper-line bg-paper-card px-6 pt-3">
         {tabs.map((t) => <button key={t.id} type="button" role="tab" aria-selected={shown === t.id} onClick={() => setTab(t.id)}
           className={`-mb-px border-b-2 px-3 pb-2.5 pt-1 text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A3A3A3] ${
             shown === t.id ? "border-[#0D0D0D] font-medium text-[#0D0D0D]" : "border-transparent text-[#6E6E6E] hover:text-[#0D0D0D]"}`}>{t.label}</button>)}
@@ -141,8 +148,4 @@ export function MiraArchitecture({ snapshot, onRefresh, dirty, onDirty }: {
 /** A method of the console whose pages are not built yet. */
 export function MethodPlaceholder({ method }: { method: string }) {
   return <div className="flex h-full min-w-0 flex-1 bg-white px-6 py-5"><h2 className="text-[16px] font-medium text-[#0D0D0D]">{method}</h2></div>;
-}
-
-export function TodoPage() {
-  return <div className="flex h-full min-w-0 flex-1 bg-white px-6 py-5"><h2 className="text-[16px] font-medium text-[#0D0D0D]">TODO</h2></div>;
 }

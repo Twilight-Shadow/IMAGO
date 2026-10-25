@@ -1,3 +1,5 @@
+import type { RetrievalEvidence } from "./evidence-notes";
+
 export type StepStatus = "pending" | "active" | "done" | "skipped";
 
 export interface StepState {
@@ -22,6 +24,9 @@ export interface ChatMessage {
   text: string;
   time: string;
   evidenceIds?: string[];
+  /** Preserve the source of this answer when later questions replace the live evidence panel. */
+  retrievalEvidence?: RetrievalEvidence;
+  evidenceJobId?: string;
   /** Reader explanation shown under the answer */
   detail?: string;
   streaming?: boolean;

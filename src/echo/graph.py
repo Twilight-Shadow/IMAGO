@@ -188,3 +188,25 @@ def build(records):
             g.adj[m].add(node)
         g.members.append(set(members))
     return g
+
+
+def community_associations(graph, nodes):
+    """The selected community's real episode/segment links from the inference adjacency.
+
+    Blocked speakers, unselected members and cross-group clique edges are never invented.
+    This adjacency is shared by training and inference.
+    """
+    selected = set(nodes)
+    links = []
+    for v in sorted(selected):
+        if graph.kind(v) == "entity":
+            continue
+        group = graph.ref(v)
+        for u in sorted(graph.adj[v] & selected):
+            entity = graph.ref(u)
+            links.append({"id": f"associate:{group['id']}:{entity['id']}",
+                          "subject": group["id"], "object": entity["id"],
+                          "relation": "associate with", "kind": "association", "directed": False,
+                          "text": f"{group['name']} associate with {entity['name']}",
+                          "observed": "", "valid_time": None})
+    return links

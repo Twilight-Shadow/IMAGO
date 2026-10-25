@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { baselineAsset, baselineCapabilities, entityGraph, unitLabel, type BaselineFlow, type BaselineItem, type BaselineStage } from "@/lib/baseline";
+import { baselineAsset, baselineCapabilities, entityGraph, unitLabel, type BaselineFlow, type BaselineItem } from "@/lib/baseline";
 import type { BaselineState } from "@/lib/use-baseline";
 import { ImageLightbox, type PreviewImage } from "../ImageLightbox";
 import { StepRow } from "../PipelinePanel";
@@ -9,7 +9,6 @@ import { PipelineSection } from "../SidebarParts";
 import { KnowledgeGraph } from "./KnowledgeGraph";
 import { MemoryUnitCard } from "./MemoryUnitCard";
 
-const seconds = (value: number) => (value < 1 ? `${Math.round(value * 1000)} ms` : `${value.toFixed(1)} s`);
 
 /** A baseline's query path: its steps in order, side-by-side steps in boxes, then the
  *  reader and the ingestion of the exchange. */
@@ -44,23 +43,6 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <p className="rounded-xl border border-ink-line bg-[#EFF0F1] p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
 }
 
-/** Every call the retrieval made, in order, with what it searched for; folded away by default. */
-function Calls({ stages }: { stages: BaselineStage[] }) {
-  const [open, setOpen] = useState(false);
-  return <div className="rounded-xl border border-ink-line bg-[#EFF0F1]">
-    <button type="button" aria-expanded={open} onClick={() => setOpen((value) => !value)}
-      className="flex w-full items-center justify-between px-3 py-2 text-left text-[12px] text-[#34373B]">
-      <span><span className="mr-1.5 text-[10px] text-mist">{open ? "▾" : "▸"}</span>Retrieval calls</span>
-      <span className="font-mono text-[10px] text-mist">{stages.length}</span>
-    </button>
-    {open && <ol className="space-y-1.5 border-t border-ink-line px-3 py-2">{stages.map((stage) => <li key={stage.key} className="text-[11px] leading-relaxed">
-      <div className="flex items-baseline justify-between gap-2"><span className="text-[#2C2E32]">{stage.label}</span>
-        <span className="shrink-0 font-mono text-[10px] text-mist">{seconds(stage.seconds)}</span></div>
-      {stage.summary && <p className="break-words text-mist">{stage.summary}</p>}
-    </li>)}</ol>}
-  </div>;
-}
-
 function BaselineEvidence({ name, baseline }: { name: string; baseline: BaselineState }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const [kind, setKind] = useState<"memories" | "graph">("memories");
@@ -93,7 +75,6 @@ function BaselineEvidence({ name, baseline }: { name: string; baseline: Baseline
         {query.caption && <p className="min-w-0 text-[12px] leading-relaxed text-[#34373B]">{query.caption}</p>}
       </div>)}
     </div>}
-    {stages.length > 0 && <Calls stages={stages} />}
     {items.length === 0 ? <Empty>{name} retrieved no memories for this question.</Empty>
       : items.map((item, i) => {
         const unit = index?.units.get(item.id);

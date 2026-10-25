@@ -35,6 +35,7 @@ def turn_view(snippet, graph):
 
 def evidence(trace, graph):
     """What each retrieval branch returned for one question, for the Evidence and Pipeline panels."""
+    from .context import factual_source_blocks
     reasons = trace["expanded_provenance"]
     relation = lambda f: graph["relation"].get(f.get("relation_id"), {}).get("name") or f.get("predicate") or ""
     factual = {"turns": [{**turn_view(s, graph), "reasons": reasons.get(s["turn_id"], [])} for s in trace["background"]],
@@ -43,6 +44,10 @@ def evidence(trace, graph):
                "images": [{"image_id": h["image_id"], "turn_id": h.get("origin_turn"), "score": round(h["score"], 4)}
                           for h in trace["visual_hits"]],
                "retrieved_images": [a["id"] for a in trace["retrieved_images"]]}
+    used = set(trace.get("used_factual_ids", [])) & set(trace.get("presented_factual_ids", []))
+    factual["blocks"] = [{**block, "used": block["id"] in used}
+                         for block in factual_source_blocks(trace["background"])]
+    factual["used_ids"] = [block["id"] for block in factual["blocks"] if block["used"]]
     echo, background = trace.get("echo"), None
     if echo:
         background = {k: echo.get(k) for k in ("status", "model", "seconds", "seeds", "visual_seeds")}
@@ -54,7 +59,7 @@ def evidence(trace, graph):
                         "text": f["text"], "observed": min((ev.get("observed_date") or "" for ev in f["evidence"]), default=""),
                         "valid_time": f.get("valid_time")}
                        for f in graph["fact"].values() if f["subject_id"] in members and f["object_id"] in members
-                       and f["subject_id"] != f["object_id"]],
+                       and f["subject_id"] != f["object_id"]] + echo.get("association_edges", []),
                 crops={eid: [{"image_id": a["image_id"], "crop_id": a["crop_id"]} for a in links][:1]
                        for eid, links in group_alignments(graph, members).items()})
     return {"requested_route": trace["requested_route"], "executed_route": trace["executed_route"],
@@ -291,7 +296,9 @@ def ask(job, session, updater, identifier, progress):
     found = evidence(trace, graph)
     progress(phase="Generating the answer", stage="answer", result={"evidence": found})
     started = time.perf_counter()
-    answer, trace = memory.answer(current, persist=True, conversational=True)   # reuses the prepared retrieval
+    answer, trace = memory.answer(current, persist=True, conversational=True,
+                                  evidence_reporting=True)   # reuses the prepared retrieval
+    found = evidence(trace, graph)
     found["timing"]["reader"] = round(time.perf_counter() - started, 3)
     # The turn joined the open topic cache; a cache it closed is committed by the update thread.
     taken = updater.committing(identifier)
@@ -376,7 +383,13 @@ def serve(root, home):
     updater.resume()
     dump(repo.home / "service.json", {**state, "status": "ready", "gpu": models.gpu["physical_index"], "ready_at": stamp()})
     sessions = {}
+    def open_for_chat(identifier):
+        if identifier not in sessions:
+            with locks.hold(identifier):
+                sessions[identifier] = Session(repo, identifier, models, echo=True)
     while True:
+        from .web_prepare import prepare_pending
+        prepare_pending(repo, open_for_chat)
         for job in queued(repo):
             try:
                 run(repo, job, models, sessions, updater, locks)

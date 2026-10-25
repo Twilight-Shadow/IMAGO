@@ -21,7 +21,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[2]
 OMNI_SOURCE = ROOT / "third_party/SimpleMem/OmniSimpleMem"
-TOP_K = 5
+from .retrieval_limits import TOP_K
 _ORIGINALS = {}
 _OPENING = threading.Lock()
 

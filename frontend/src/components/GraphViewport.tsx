@@ -56,7 +56,7 @@ export function GraphViewport({ children, width, height, expanded = false, reset
 
   return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] bg-[#F2F2F3] ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} data-small-scale={transform.scale < 0.55}
-      className={`absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF] data-[small-scale=true]:[&_[data-node-label]]:hidden ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
+      className={`absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#B7A58F] data-[small-scale=true]:[&_[data-node-label]]:hidden ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
       style={{ backgroundImage: "radial-gradient(#0000001a 1px, transparent 1px)", backgroundSize: "20px 20px" }}
       onPointerDown={(event) => {
         if (event.button !== 0 || (event.target as Element).closest('[role="button"], button, input')) return;

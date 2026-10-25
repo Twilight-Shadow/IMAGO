@@ -24,6 +24,7 @@ import time
 import traceback
 
 from . import services
+from .retrieval_limits import capped_call
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / "third_party/MMA/MMA/MMA"
@@ -217,8 +218,9 @@ class Worker:
         def listing(kind, label, view, original):
             def recorded(manager, *args, **kwargs):
                 start = time.perf_counter()
-                result = original(manager, *args, **kwargs)
                 trace = worker.trace
+                result = (capped_call(original, "limit", manager, *args, **kwargs) if trace is not None
+                          else original(manager, *args, **kwargs))
                 query = kwargs.get("query") or ""
                 how = f"{kwargs.get('search_method') or 'recent'}" + (f" on {kwargs['search_field']}" if kwargs.get("search_field") else "")
                 signature = (kind, query, how)

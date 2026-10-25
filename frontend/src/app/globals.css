@@ -9,7 +9,8 @@ body {
 
 /* App root matches the light panels on overscroll */
 body {
-  background: #ffffff;
+  background: #faf8f4;
+  color: #44382c;
 }
 
 /* Thin scrollbars */
@@ -115,3 +116,8 @@ body {
     animation: none;
   }
 }
+
+/* A quiet desktop surface; keep the console's own Geist typography. */
+::selection { background: #ead8bd; color: #51412f; }
+button, a, input, summary { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #b99b75; outline-offset: 3px; }

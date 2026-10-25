@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ChatMessage, type ChatImage } from "@/lib/mock";
 import { MessageBubble } from "./MessageBubble";
 
@@ -8,22 +8,25 @@ export function ChatArea({
   messages,
   streamedText,
   busy,
-  onHoverEvidence,
+  onHoverEvidence, onInspectEvidence,
   onSend,
   onClear,
   onToggleSidebar,
   memoryName, statusText, error, updating,
-  agentName = "Mira", allowImages = true, headerNote, emptyHint,
+  agentName = "Mira", allowImages = true, headerNote, context, recommendation, draftRequest,
 }: {
+  context?: React.ReactNode;
+  recommendation?: React.ReactNode;
+  draftRequest?: { id: number; text: string } | null;
   updating?: boolean;
   agentName?: string;
   allowImages?: boolean;
   headerNote?: string;
-  emptyHint?: string;
   messages: ChatMessage[];
   streamedText: string;
   busy: boolean;
-  onHoverEvidence: (id: string | null) => void;
+  onHoverEvidence: (id: string | null, message?: ChatMessage) => void;
+  onInspectEvidence?: (message: ChatMessage, id: string) => void;
   onSend: (text: string, images: ChatImage[]) => void;
   onClear: () => void;
   onToggleSidebar: () => void;
@@ -32,6 +35,13 @@ export function ChatArea({
   error?: string;
 }) {
   const [draft, setDraft] = useState("");
+  const inputId = useId();
+  const composer = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!draftRequest) return;
+    setDraft(draftRequest.text);
+    composer.current?.focus();
+  }, [draftRequest]);
   const [images, setImages] = useState<ChatImage[]>([]);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -39,6 +49,11 @@ export function ChatArea({
   const pendingUrls = useRef(new Set<string>());
   const mounted = useRef(true);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const followLatest = useRef(true);
+  // Workers may report initialization phases, including jobs from older versions.
+  // Keep those internal steps out of every method's conversation UI.
+  const replyStatus = /^\s*(?:opening|loading)\s+(?:the\s+)?memory\b/i.test(statusText ?? "") ? "Thinking…" : statusText;
   useEffect(() => { mounted.current = true; const urls = pendingUrls.current; return () => { mounted.current = false; urls.forEach((url) => URL.revokeObjectURL(url)); urls.clear(); }; }, []);
 
   async function addImages(files: File[]) {
@@ -83,8 +98,22 @@ export function ChatArea({
 
   useEffect(() => {
     const el = scrollRef.current;
+    followLatest.current = true;
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages, streamedText]);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    // Recap updates and late-loading images can change the end of the conversation.
+    // Follow them while at the bottom, without pulling someone away from older text.
+    const observer = new ResizeObserver(() => {
+      const el = scrollRef.current;
+      if (el && followLatest.current) el.scrollTop = el.scrollHeight;
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, []);
 
   function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -109,11 +138,11 @@ export function ChatArea({
           Panels
         </button>
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EDE6DC] text-[13px] font-semibold text-[#786049]">
             {agentName.slice(0, 1)}
           </span>
           <div className="leading-tight">
-            <div className="text-[14px] font-medium text-[#23262E]">{agentName}</div>
+            <div className="text-[14px] font-medium text-[#514438]">{agentName}</div>
           </div>
         </div>
         {headerNote && !updating && <span className="ml-auto rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]">{headerNote}</span>}
@@ -121,11 +150,15 @@ export function ChatArea({
       </header>
 
       {/* Message stream */}
-      <div ref={scrollRef} className="flex-1 space-y-4 overflow-y-auto scroll-paper px-5 py-6 md:px-6">
+      <div ref={scrollRef} onScroll={() => {
+        const el = scrollRef.current;
+        if (el) followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+      }} className="min-h-0 flex-1 overflow-y-auto scroll-paper px-5 py-6 md:px-6">
+        <div ref={contentRef} className="space-y-4">
         {messages.length === 0 ? (
-          <div className="flex h-full flex-col items-center justify-center gap-2 text-center">
-            <span className="text-[13px] text-[#8B897D]">{memoryName ? `Ask ${agentName} about this memory.` : "Open a memory under Import to start asking."}</span>
-            <span className="font-mono text-[11px] text-[#767469]">{emptyHint ?? "Answers are retrieved from the memory and the exchange is saved to it."}</span>
+          <div className="flex min-h-[180px] flex-col items-center justify-center gap-3 px-4 py-8 text-center">
+            <span className="text-[20px] font-medium tracking-tight text-[#7D6A56]">{memoryName ? "Where shall we pick up?" : "Your next conversation starts here."}</span>
+            {!memoryName && <span className="text-[12px] text-[#9B8B79]">Open a memory to get started.</span>}
           </div>
         ) : (
           <>
@@ -134,7 +167,8 @@ export function ChatArea({
                 key={m.id}
                 message={m}
                 streamedText={streamedText}
-                onHoverEvidence={onHoverEvidence}
+                onHoverEvidence={(id) => onHoverEvidence(id, m)}
+                onInspectEvidence={onInspectEvidence ? (id) => onInspectEvidence(m, id) : undefined}
                 agentName={agentName}
               />
             ))}
@@ -144,16 +178,19 @@ export function ChatArea({
                   {agentName.slice(0, 1)}
                 </span>
                 <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#8B897D]">
-                  {statusText || "retrieving memories…"}
+                  {replyStatus || "retrieving memories…"}
                 </div>
               </div>
             )}
           </>
         )}
+        {context}
+        </div>
       </div>
 
       {/* Composer */}
       <div className="border-t border-paper-line bg-paper-card/80 px-5 py-4 md:px-6">
+        {recommendation && <FadingRecommendation visible={draft.length === 0 && !busy}>{recommendation}</FadingRecommendation>}
         {error && <p role="alert" className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800">{error}</p>}
         {uploadError && <p role="alert" className="mb-3 text-[12px] text-red-800">{uploadError}</p>}
         {!!images.length && <div aria-label="Attached images" className="mb-3 flex flex-wrap gap-3">{images.map((image) => <div key={image.id} className="relative w-24 rounded-lg border border-paper-line bg-white p-1.5">
@@ -167,11 +204,12 @@ export function ChatArea({
           {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-paper focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
           </button>}
-          <label htmlFor="chat-input" className="sr-only">
+          <label htmlFor={inputId} className="sr-only">
             Message
           </label>
           <input
-            id="chat-input"
+            id={inputId}
+            ref={composer}
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onPaste={paste}
@@ -199,4 +237,30 @@ export function ChatArea({
       </div>
     </div>
   );
+}
+
+
+/** Fade first, then release the layout space; no slide or height animation. */
+function FadingRecommendation({ visible, children }: { visible: boolean; children: React.ReactNode }) {
+  const [present, setPresent] = useState(visible);
+  const [opaque, setOpaque] = useState(visible);
+  useEffect(() => {
+    let first = 0, second = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      setPresent(visible); setOpaque(visible);
+    } else if (visible) {
+      setPresent(true);
+      first = requestAnimationFrame(() => { second = requestAnimationFrame(() => setOpaque(true)); });
+    } else {
+      setOpaque(false);
+      timer = setTimeout(() => setPresent(false), 200);
+    }
+    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); if (timer) clearTimeout(timer); };
+  }, [visible]);
+  if (!present) return null;
+  return <div data-recommendation-transition data-open={visible} aria-hidden={!visible} inert={!visible}
+    className={`transition-opacity duration-200 ease-out motion-reduce:transition-none ${opaque ? "opacity-100" : "opacity-0"} ${visible ? "" : "pointer-events-none"}`}>
+    <div className="overflow-hidden">{children}</div>
+  </div>;
 }

@@ -8,6 +8,7 @@ import { memoryScene, recordKey, type Bounds, type MemoryScene, type Point, type
 type Transform = { x: number; y: number; scale: number };
 type Curve = { edge: SceneEdge; points: Point[]; bounds: Bounds };
 type Hit = { selection: RecordSelection; label: string; fact?: FactRecord } | { view: ArchitectureView; label: string } | { label: string };
+type LabelHit = { bounds: Bounds; selection: RecordSelection; label: string };
 type Prepared = { scene: MemoryScene; curves: Curve[]; paths: Map<string, Path2D> };
 const cameras = new Map<string, { centerX: number; centerY: number; scale: number }>();
 const bounds = (points: Point[]): Bounds => {
@@ -66,7 +67,7 @@ function sceneShows(scene: MemoryScene, selection: RecordSelection) {
 
 // Plane titles sit left of their planes at a constant size on screen, wrapped to TITLE.width; the overview keeps
 // TITLE.room free on the left of the canvas for them.
-const TITLE = { font: 12, line: 15, width: 96, gap: 12, room: 72 };
+const TITLE = { font: 14, line: 18, width: 118, gap: 26, room: 108 };
 
 /** A plane's title: its lines, right-aligned just left of the middle of the plane's left edge, and their box. */
 function planeTitle(plane: ScenePlane, t: Transform, link: boolean) {
@@ -80,19 +81,48 @@ function planeTitle(plane: ScenePlane, t: Transform, link: boolean) {
   return { lines, right, box: { x: right - TITLE.width / t.scale, y: (back.y + front.y) / 2 - height / 2, width: TITLE.width / t.scale, height } };
 }
 
+/** Node and hyperedge names use the same opaque, screen-sized label, even when zoomed out. */
+function selectionLabel(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, scale: number, maxWidth: number, linesLimit = 2): Bounds {
+  const font = 16 / scale, line = 21 / scale, padX = 9 / scale, padY = 6 / scale;
+  const limit = Math.max(80, maxWidth - 18) / scale;
+  ctx.font = `500 ${font}px system-ui`;
+  const lines: string[] = [];
+  let rest = text.trim();
+  while (rest && lines.length < linesLimit) {
+    if (ctx.measureText(rest).width <= limit) { lines.push(rest); rest = ""; break; }
+    let end = 1;
+    while (end < rest.length && ctx.measureText(rest.slice(0, end + 1) + "…").width <= limit) ++end;
+    const space = rest.lastIndexOf(" ", end);
+    if (space > end / 2) end = space;
+    const last = lines.length === linesLimit - 1;
+    lines.push(rest.slice(0, end).trimEnd() + (last ? "…" : ""));
+    rest = rest.slice(end).trimStart();
+  }
+  if (!lines.length) lines.push("Untitled");
+  const width = Math.max(...lines.map((label) => ctx.measureText(label).width)) + 2 * padX;
+  const height = lines.length * line + 2 * padY;
+  const box = { x: x - width / 2, y, width, height };
+  ctx.globalAlpha = 1;
+  ctx.fillStyle = "#FFFCF5"; ctx.strokeStyle = "#CBBBA5"; ctx.lineWidth = 1 / scale;
+  ctx.beginPath(); ctx.roundRect(box.x, box.y, width, height, 6 / scale); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = "#273448"; ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  lines.forEach((label, index) => ctx.fillText(label, x, y + padY + line * (index + .5)));
+  ctx.textBaseline = "alphabetic";
+  return box;
+}
+
 function distance(point: Point, a: Point, b: Point) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const t = Math.max(0, Math.min(1, ((point.x - a.x) * dx + (point.y - a.y) * dy) / (dx * dx + dy * dy || 1)));
   return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy);
 }
 
-export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView, expanded = false }: {
+export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView }: {
   snapshot: MemorySnapshot; view: ArchitectureView; selection: RecordSelection | null;
   /** Called with null when the selection is cleared (a click on empty canvas, or Escape) */
   onSelect: (selection: RecordSelection | null) => void;
   /** Opens a layer's own view from its plane in the overview */
   onView?: (view: ArchitectureView) => void;
-  expanded?: boolean;
 }) {
   const scene = useMemo(() => memoryScene(snapshot, view), [snapshot, view]);
   const host = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null);
@@ -100,7 +130,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
   const transform = useRef<Transform>({ x: 20, y: 20, scale: 1 });
   const screen = useRef({ width: 0, height: 0, dpr: 1 });
   const prepared = useRef<Prepared | null>(null), frame = useRef(0);
-  const visible = useRef<{ nodes: SceneNode[]; curves: Curve[]; labels: MemoryScene["hulls"] }>({ nodes: [], curves: [], labels: [] });
+  const visible = useRef<{ nodes: SceneNode[]; curves: Curve[]; labels: LabelHit[] }>({ nodes: [], curves: [], labels: [] });
   const props = useRef({ selection, onSelect, onView, snapshot, scene });
   props.current = { selection, onSelect, onView, snapshot, scene };
   const lit = useRef<{ key: string; scene: MemoryScene | null; related: Set<string>; shown: boolean }>({ key: "", scene: null, related: new Set(), shown: false });
@@ -168,6 +198,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       }
     }
     ctx.setLineDash([]);
+    const nodeLabels: { node: SceneNode; y: number; active: boolean }[] = [];
     const nodes = current.nodes.filter((n) => overlaps({ x: n.x, y: n.y, width: 0, height: 0 }, viewport, 75 / t.scale)), occupied = new Set<string>();
     for (const node of nodes) {
       const key = recordKey(node.selection), active = key === selectedKey, highlight = related.has(key);
@@ -183,28 +214,37 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       }
       const size = current.labelSize ?? 11, cell = `${Math.floor((node.x * t.scale + t.x) / (size * 11))}:${Math.floor((node.y * t.scale + t.y) / (size * 2.2))}`;
       if (highlight || (!node.quiet && t.scale >= current.labelScale && nodes.length < 260 && !occupied.has(cell))) {
-        occupied.add(cell); ctx.globalAlpha = highlight ? 1 : .9; ctx.fillStyle = highlight ? "#111111" : "#555B66"; ctx.font = `${size / t.scale}px system-ui`; ctx.textAlign = "center";
-        ctx.fillText(node.label.length > 24 ? node.label.slice(0, 23) + "…" : node.label, node.x, node.y + radius + (size + 5) / t.scale);
+        occupied.add(cell);
+        if (active) nodeLabels.push({ node, y: node.y + radius + 7 / t.scale, active });
+        else {
+          ctx.globalAlpha = highlight ? 1 : .9; ctx.fillStyle = highlight ? "#273448" : "#555B66"; ctx.font = `${size / t.scale}px system-ui`; ctx.textAlign = "center";
+          ctx.fillText(node.label.length > 24 ? node.label.slice(0, 23) + "…" : node.label, node.x, node.y + radius + (size + 5) / t.scale);
+        }
       }
     }
+    // Paint selected labels last so graph lines and other nodes cannot cover their text.
+    const labelHits: LabelHit[] = [];
+    for (const { node, y, active } of nodeLabels.sort((a, b) => Number(a.active) - Number(b.active))) {
+      const box = selectionLabel(ctx, node.label, node.x, y, t.scale, Math.min(active ? 300 : 220, width - 32), active ? 2 : 1);
+      labelHits.push({ bounds: box, selection: node.selection, label: node.label });
+    }
     for (const hull of labels) {
-      ctx.globalAlpha = 1; ctx.fillStyle = "#FFFFFF"; ctx.fillRect(hull.x - 10, hull.y - 12, 180, 22);
-      ctx.strokeStyle = hull.color; ctx.lineWidth = 1 / t.scale; ctx.strokeRect(hull.x - 10, hull.y - 12, 180, 22);
-      ctx.fillStyle = hull.color; ctx.font = "10px system-ui"; ctx.textAlign = "left"; ctx.fillText(hull.label.slice(0, 26) + (hull.label.length > 26 ? "…" : ""), hull.x, hull.y + 2);
+      const box = selectionLabel(ctx, hull.label, hull.x, hull.y, t.scale, Math.min(300, width - 32));
+      labelHits.push({ bounds: box, selection: { kind: "episode", id: hull.id }, label: hull.label });
     }
     for (const plane of current.planes) {
       const { lines, right, box } = planeTitle(plane, t, !!props.current.onView);
       ctx.globalAlpha = 1; ctx.textAlign = "right"; ctx.font = `600 ${TITLE.font / t.scale}px system-ui`; ctx.fillStyle = plane.color;
       lines.forEach((line, i) => ctx.fillText(line, right, box.y + ((i + 1) * TITLE.line - 3) / t.scale));
     }
-    visible.current = { nodes, curves, labels };
+    visible.current = { nodes, curves, labels: labelHits };
     if (percent.current) percent.current.textContent = Math.round(t.scale * 100) + "%";
     if (host.current) { host.current.dataset.scale = String(t.scale); host.current.dataset.graphTransform = `${t.x},${t.y},${t.scale}`; }
   }, []);
   const schedule = useCallback(() => { if (!frame.current) frame.current = requestAnimationFrame(draw); }, [draw]);
   const applyCamera = useCallback(() => {
     const camera = pendingCamera.current, box = screen.current;
-    if (!camera || !box.width) return;
+    if (!camera || !box.width || !box.height) return;
     transform.current = camera === "opening" ? opening() : { scale: camera.scale, x: box.width / 2 - camera.centerX * camera.scale, y: box.height / 2 - camera.centerY * camera.scale };
     pendingCamera.current = undefined;
   }, [opening]);
@@ -221,6 +261,9 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
     if (!element) return;
     const resize = () => {
       const box = element.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2), old = screen.current, t = transform.current;
+      // Hidden tabs report a zero-sized box. Keep the last visible camera and dimensions:
+      // subtracting half that size here used to shift the graph up/left on every return.
+      if (box.width <= 0 || box.height <= 0) return;
       screen.current = { width: box.width, height: box.height, dpr };
       if (pendingCamera.current) applyCamera();
       else if (old.width) transform.current = { ...t, x: t.x + (box.width - old.width) / 2, y: t.y + (box.height - old.height) / 2 };
@@ -249,8 +292,11 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
       const { box } = planeTitle(plane, t, true);
       if (point.x >= box.x && point.x <= box.x + box.width && point.y >= box.y && point.y <= box.y + box.height) return { view: plane.view, label: `Open ${plane.title}` };
     }
+    for (const label of [...visible.current.labels].reverse()) {
+      const b = label.bounds;
+      if (point.x >= b.x && point.x <= b.x + b.width && point.y >= b.y && point.y <= b.y + b.height) return { selection: label.selection, label: label.label };
+    }
     for (const node of visible.current.nodes) if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3)) return node.inert ? { label: node.label } : { selection: node.selection, label: node.label };
-    for (const label of visible.current.labels) if (point.x >= label.x - 10 && point.x <= label.x + 170 && point.y >= label.y - 12 && point.y <= label.y + 10) return { selection: { kind: "episode", id: label.id }, label: label.label };
     let best: Curve | null = null, closest = 7 / t.scale;
     for (const curve of visible.current.curves) {
       if (!curve.edge.fact || !overlaps(curve.bounds, { ...point, width: 0, height: 0 }, closest)) continue;
@@ -280,7 +326,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
     if (box) fit(box);
   }
 
-  return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] bg-[#F2F2F3] ${expanded ? "h-full min-h-0" : "h-[340px]"}`}>
+  return <div className="relative h-[max(420px,calc(100dvh-310px))] overflow-hidden rounded-xl border border-[#E3DDD4] bg-[#F7F5F1]">
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} className="absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF]"
       style={{ cursor: "grab" }}
       onPointerDown={(event) => { if (event.button !== 0) return; const p = pointer(event); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { ...p, start: { ...transform.current }, moved: false }; }}
@@ -319,7 +365,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView,
         else if (["+", "=", "-"].includes(event.key)) { event.preventDefault(); zoom(event.key === "-" ? 1 / 1.25 : 1.25, screen.current.width / 2, screen.current.height / 2); }
         else if (event.key.startsWith("Arrow")) { event.preventDefault(); transform.current = { ...transform.current, x: transform.current.x + (event.key === "ArrowLeft" ? 50 : event.key === "ArrowRight" ? -50 : 0), y: transform.current.y + (event.key === "ArrowUp" ? 50 : event.key === "ArrowDown" ? -50 : 0) }; schedule(); }
       }}>
-      <canvas ref={canvas} aria-label="Stored memory graph. Drag to pan, scroll to zoom. Open Expand to search records." className="absolute inset-0 h-full w-full" />
+      <canvas ref={canvas} aria-label="Stored memory graph. Drag to pan, scroll to zoom. Select a node or connection for details below." className="absolute inset-0 h-full w-full" />
     </div>
     {!scene.nodes.length && <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-8 text-center text-[12px] text-[#61666D]">{view === "image" ? "This memory has no images yet." : "No committed graph yet. Import a memory or replay a history."}</div>}
     <div ref={tooltip} hidden className="pointer-events-none absolute z-10 max-w-[245px] whitespace-pre-line rounded-lg border border-[#CED0D3] bg-[#F4F4F5]/95 px-3 py-2 text-[11px] leading-relaxed text-[#162C4A] shadow-xl" />

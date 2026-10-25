@@ -56,7 +56,8 @@ export function layoutCommunity(entities: CommunityNode[], seeds: Set<string>, e
     const key = `${a.id}|${b.id}`;
     const pair = pairs.get(key) ?? { a, b, relations: [], directions: new Set<string>(), texts: [] };
     if (edge.relation && !pair.relations.includes(edge.relation)) pair.relations.push(edge.relation);
-    pair.directions.add(s === a ? "ab" : "ba");
+    if (edge.directed === false) { pair.directions.add("ab"); pair.directions.add("ba"); }
+    else pair.directions.add(s === a ? "ab" : "ba");
     pair.texts.push(edge.text);
     pairs.set(key, pair);
   }

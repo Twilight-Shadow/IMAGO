@@ -37,6 +37,7 @@ from eval_wrapper import M2AEvaluationWrapper    # noqa: E402
 from langchain_openai import ChatOpenAI          # noqa: E402
 
 from . import services                           # noqa: E402
+from .retrieval_limits import TOP_K, capped_call  # noqa: E402
 from .web_jobs import Retrieval, Stopwatch, relative  # noqa: E402
 
 FIELDS = {"text_dense": {"dim": 1024}, "image_dense": {"dim": 512}, "image_path": {"max_length": 1024}}
@@ -81,6 +82,9 @@ class Client:
 
 class Semantic(SemanticStore):
     """M2A's semantic store, reopened when it exists."""
+
+    def hybrid_search(self, query_text=None, query_image_path=None, top_k=TOP_K):
+        return capped_call(super().hybrid_search, "top_k", query_text, query_image_path, top_k)
 
     def _init_db(self):
         if self.db.has_collection("memory"):
@@ -171,7 +175,7 @@ class Memory:
             self.context.append(f"[memory query {n + 1}] {query_text or ''}\n{text}")
             self.images += [(f"[image from memory query {n + 1}]", path) for path in images]
 
-        def search(start, result, query_text=None, query_image_path=None, top_k=8):
+        def search(start, result, query_text=None, query_image_path=None, top_k=TOP_K):
             key = f"search{sum(1 for s in self.trace.stages if s['key'].startswith('search')) + 1}"
             self.trace.stage(key, "Semantic search", start, f"{query_text or ''} → {len(result)} memories")
             for rank, memory in enumerate(result, 1):

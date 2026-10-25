@@ -240,3 +240,36 @@ def qa_context(current, trace, pending, current_images=None):
     return "\n".join(p["text"] if p["type"] == "text" else f"[ORIGINAL IMAGE {p['image_id']}]"
                      for p in qa_parts(current, trace, pending, current_images))
 
+
+def factual_source_blocks(snippets):
+    """Stable console card IDs, independent of Reader usage and retrieval ranking."""
+    ordered = sorted(snippets, key=lambda s: (s["date"], s.get("session_id") or "", s["ordinal"]))
+    blocks, previous = [], None
+    for snippet in ordered:
+        if (previous is None or previous.get("session_id") != snippet.get("session_id")
+                or previous["ordinal"] + 1 != snippet["ordinal"]):
+            blocks.append({"id": f"F{len(blocks) + 1}", "turn_ids": []})
+        blocks[-1]["turn_ids"].append(snippet["turn_id"])
+        previous = snippet
+    return blocks
+
+
+def label_factual_parts(parts, blocks):
+    """Label original interactions in a console-only copy, preserving image order and bytes.
+
+    Prepared QA input stays immutable and evaluation never receives console labels. Only blocks
+    actually present in that prepared input may be reported by the Reader as used evidence.
+    """
+    headers = {tid: block["id"] for block in blocks for tid in block["turn_ids"]}
+    result, presented = [], set()
+    for part in parts:
+        value = part.get("text", "")
+        match = re.match(r"\s*INTERACTION (\S+) DATE ", value) if part["type"] == "text" else None
+        bid = headers.get(match.group(1)) if match else None
+        if bid:
+            result.append({**part, "text": f"\nFACTUAL SOURCE {bid}\n{value.lstrip()}"})
+            presented.add(bid)
+        else:
+            result.append(part)
+    return result, [block["id"] for block in blocks if block["id"] in presented]
+

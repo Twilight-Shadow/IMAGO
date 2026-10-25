@@ -62,8 +62,9 @@ function UserAvatar() {
 
 function EvidenceChips({
   ids,
-  onHover,
+  onHover, onInspect,
 }: {
+  onInspect?: (id: string) => void;
   ids: string[];
   onHover: (id: string | null) => void;
 }) {
@@ -76,11 +77,16 @@ function EvidenceChips({
           className="rounded-full border border-signal-deep/50 bg-signal/10 px-2 py-0.5 font-mono text-[10px] text-signal-deep transition-colors hover:bg-signal/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
           onMouseEnter={() => onHover(id)}
           onMouseLeave={() => onHover(null)}
-          onClick={() =>
-            document
-              .getElementById(`ev-${id}`)
-              ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
-          }
+          onFocus={() => onHover(id)}
+          onBlur={() => onHover(null)}
+          onClick={() => {
+            onInspect?.(id);
+            onHover(id);
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+              const card = Array.from(document.querySelectorAll(`#${CSS.escape(`ev-${id}`)}`)).find((element) => element.getClientRects().length > 0);
+              card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+            }));
+          }}
           title="Inspect evidence"
         >
           {id}
@@ -93,12 +99,13 @@ function EvidenceChips({
 export function MessageBubble({
   message,
   streamedText,
-  onHoverEvidence,
+  onHoverEvidence, onInspectEvidence,
   agentName = "Mira",
 }: {
   message: ChatMessage;
   streamedText?: string;
   onHoverEvidence: (id: string | null) => void;
+  onInspectEvidence?: (id: string) => void;
   agentName?: string;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
@@ -136,7 +143,7 @@ export function MessageBubble({
             {message.streaming && <span className="stream-caret" aria-hidden />}
             {!message.streaming && message.detail && <p className="mt-2 whitespace-pre-line border-t border-paper-line pt-2 text-[12px] leading-relaxed text-[#6B6F7A]">{message.detail}</p>}
             {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
-              <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} />
+              <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} onInspect={onInspectEvidence} />
             )}
           </div>
         </div>

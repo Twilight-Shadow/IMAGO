@@ -274,7 +274,7 @@ class Repository:
         result = self.home / identifier
         if not (result / "console.json").is_file():
             raise ValueError("Memory does not exist")
-        return result
+        return result.resolve()
 
     @contextlib.contextmanager
     def lock(self, directory, wait=False):
@@ -765,7 +765,25 @@ def main():
         op = request.get("op")
         identifier = request.get("memory_id")
         if op == "list":
-            result = repo.list()
+            from .demo import demo_list
+            result = demo_list(repo)
+        elif op in ("demo", "demo-open"):
+            from .demo import demo_memories
+            if op == "demo-open":
+                from .demo import ARCHIVE_NAME
+                if str(request.get("archive_name", "")).casefold() != ARCHIVE_NAME.casefold():
+                    raise ValueError("Select the prepared Baking demo ZIP")
+            from .demo import open_demo
+            result = open_demo(root) if op == "demo-open" else demo_memories(root)
+        elif op == "insights":
+            from .insights import read_insights
+            result = read_insights(repo, identifier)
+        elif op == "insights-refresh":
+            from .insights import refresh_insights
+            result = refresh_insights(repo, identifier)
+        elif op == "todo-update":
+            from .insights import update_todo
+            result = update_todo(repo, identifier, request.get("todo_id"), request.get("status"))
         elif op in ("import-memory", "import-history"):
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
@@ -784,7 +802,8 @@ def main():
         elif op == "job":
             result = repo.job(identifier)
         elif op == "service":
-            result = repo.service()
+            from mira_mem.web_prepare import readiness
+            result = readiness(repo, identifier, repo.service())
         elif op == "info":
             result = repo.info(identifier)
         elif op in ("replay", "ask"):

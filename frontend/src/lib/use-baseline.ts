@@ -47,8 +47,11 @@ export function useBaseline(method: string) {
       if (version !== selection.current) return;
       current.current = next.id; answered.current = null;
       setMemory(loaded.info); setStructure(loaded.structure); setMessages([]); releaseImages(); setJob(null); setHovered(null);
-      if (loaded.info.status === "ready") baselineGet(method, "service").catch(() => {});
-    } catch (e) { if (version === selection.current) setError(messageOf(e, "The memory could not be opened.")); }
+      if (loaded.info.status === "ready") baselineGet(method, "service", { memory_id: next.id }).catch(() => {});
+    } catch (e) {
+      if (version === selection.current) setError(messageOf(e, "The memory could not be opened."));
+      throw e; // Import must not report ready when one method failed to open.
+    }
     finally { if (version === selection.current) setOpening(null); }
   }, [load, method, releaseImages]);
   const close = useCallback(() => {

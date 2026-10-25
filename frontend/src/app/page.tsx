@@ -1,7 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, TodoPage, type Page } from "@/components/Sidebar";
+import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, type Page } from "@/components/Sidebar";
+import { MiraRecap, TopTodo, TodoPage } from "@/components/MiraInsights";
+import { useMiraInsights, type MiraTodo } from "@/lib/use-mira-insights";
 import { ImportPage } from "@/components/ImportPage";
 import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
@@ -20,21 +22,26 @@ const nextId = () => `m${uid++}`;
 
 /** The Reader writes "Answer: ..." and an optional "Explanation: ..." paragraph. */
 function explanation(raw?: string) {
+  if (raw?.trimStart().startsWith("{")) return undefined;
   const match = raw?.match(/Explanation:\s*([\s\S]*)$/i);
   return match ? match[1].trim() : undefined;
 }
 
 function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessage {
   const notes = buildNotes(evidence ?? null);
-  return { id: nextId(), role: "agent", time: nowTime(), text: job.result?.answer ?? "", detail: explanation(job.result?.reader_output),
-    evidenceIds: [...notes.factual, ...notes.background].map((note) => note.id) };
+  return { id: nextId(), role: "agent", time: nowTime(), text: job.result?.answer ?? "", detail: evidence?.factual.blocks ? undefined : explanation(job.result?.reader_output),
+    retrievalEvidence: evidence, evidenceJobId: job.id,
+    evidenceIds: [...notes.factual.filter((note) => note.used), ...notes.background].map((note) => note.id) };
 }
 
 export default function Home() {
   const [method, setMethod] = useState("MIRA-MEM");
-  const [page, setPage] = useState<Page>("chat");
+  const [page, setPage] = useState<Page>("memory");
+  const [insightsEpoch, setInsightsEpoch] = useState(0);
+  const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [askJob, setAskJob] = useState<MemoryJob | null>(null);
+  const [inspectedMessage, setInspectedMessage] = useState<ChatMessage | null>(null);
   const [evidence, setEvidence] = useState<RetrievalEvidence | null>(null);
   const [hoveredEvidence, setHoveredEvidence] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -51,7 +58,8 @@ export default function Home() {
   const releaseChatImages = useCallback(() => { chatImageUrls.current.forEach((url) => URL.revokeObjectURL(url)); chatImageUrls.current.clear(); }, []);
   useEffect(() => releaseChatImages, [releaseChatImages]);
   const pipeline = pipelineFromJob(askJob);
-  const { baselines, refreshBaselines } = useBaselines();
+  const { baselines } = useBaselines();
+  const insights = useMiraInsights(snapshot?.memory.id ?? null, `${snapshot?.revision ?? 0}:${insightsEpoch}`);
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
@@ -68,6 +76,9 @@ export default function Home() {
     // Show the answer as soon as the Reader returns; committing the exchange to memory continues after it.
     if (job.result?.answer != null && answered.current !== job.id) {
       answered.current = job.id;
+      // The backend publishes the answer only after append_completed persisted the turn.
+      // Pending turns do not increment the graph revision, so they need their own refresh signal.
+      setInsightsEpoch((value) => value + 1);
       setMessages((old) => [...old, answerMessage(job, job.result?.evidence)]);
     }
     if (jobRunning(job)) return;
@@ -82,7 +93,7 @@ export default function Home() {
       const loaded = memory ? await memoryGet<MemorySnapshot>("graph", { memory_id: memory.id }) : null;
       if (version !== selectionVersion.current) return;
       currentId.current = memory?.id ?? null;
-      setSnapshot(loaded); setDirty(false); setMemoryError("");
+      setSnapshot(loaded); setDirty(false); setMemoryError(""); setDraftRequest(null); setInspectedMessage(null);
       releaseChatImages();
       // A memory opens with an empty conversation; only a question still being answered is shown again.
       const job = loaded?.memory.job;
@@ -93,7 +104,7 @@ export default function Home() {
       setMessages(last?.question != null ? [{ id: nextId(), role: "user", text: last.question, time: "",
         images: [] }, ...(last.result?.answer != null ? [answerMessage(last, last.result?.evidence)] : [])] : []);
       // Warm the resident model service so the first question does not wait for model loading.
-      if (memory) memoryGet("service").catch(() => {});
+      if (memory) memoryGet("service", { memory_id: memory.id }).catch(() => {});
     } finally { if (version === selectionVersion.current) setOpeningId(null); }
   }, [releaseChatImages]);
   const refreshMemory = useCallback(async () => {
@@ -155,7 +166,7 @@ export default function Home() {
       }
       images.forEach((image) => chatImageUrls.current.add(image.src));
       setMessages((prev) => [...prev, { id: nextId(), role: "user", text, images, time: nowTime() }]);
-      setMemoryError(""); setEvidence(null); setHoveredEvidence(null); setSending(true);
+      setMemoryError(""); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null); setSending(true);
       try {
         const form = new FormData();
         form.set("op", "ask"); form.set("memory_id", memory.id); form.set("question", text);
@@ -172,16 +183,22 @@ export default function Home() {
 
   /** Clear the conversation; memory layers persist */
   const handleClear = useCallback(() => {
-    setMessages([]);
+    setMessages([]); setDraftRequest(null);
     releaseChatImages();
-    setAskJob(null); setEvidence(null);
+    setAskJob(null); setEvidence(null); setInspectedMessage(null);
   }, [releaseChatImages]);
+
+  const startTodo = (todo: MiraTodo) => {
+    if (dirty || sending || working) return;
+    setMethod("MIRA-MEM"); setPage("chat");
+    setDraftRequest({ id: Date.now(), text: todo.prompt || todo.title });
+  };
 
   const mira = method === "MIRA-MEM";
   const baseline = baselines[method] ?? null;
   const available = mira || !!baseline;
   const chatPanel = mira
-    ? <ChatPanel pipeline={pipeline} evidence={evidence} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence} />
+    ? <ChatPanel pipeline={pipeline} evidence={inspectedMessage?.retrievalEvidence ?? evidence} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence} />
     : baseline ? <BaselineChatPanel key={method} name={method} baseline={baseline} /> : null;
 
   return (
@@ -190,7 +207,7 @@ export default function Home() {
 
       {/* Chat: the retrieval pipeline and evidence beside the conversation */}
       <div className={`${page === "chat" && available ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
-        <div className="hidden w-[30%] min-w-[400px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
+        <div className="hidden w-[29%] min-w-[340px] max-w-[470px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
         {sidebarOpen && (
           <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="Retrieval pipeline and evidence">
             <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
@@ -202,12 +219,22 @@ export default function Home() {
             key={snapshot?.memory.id ?? 'sample'}
             messages={messages}
             streamedText=""
+            context={<MiraRecap insights={insights} hasMemory={!!snapshot} hidden={sending || working} />}
+            recommendation={<TopTodo insights={insights} onStart={startTodo} onShowAll={() => setPage("todo")} disabled={sending || working || dirty} />}
+            draftRequest={draftRequest}
             busy={sending || working || dirty}
             memoryName={snapshot?.memory.name}
             statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
             updating={updating}
             error={memoryError}
-            onHoverEvidence={setHoveredEvidence}
+            onHoverEvidence={(id, message) => {
+              if (!id || (inspectedMessage ? inspectedMessage.id === message?.id : message?.evidenceJobId === askJob?.id)) setHoveredEvidence(id);
+            }}
+            onInspectEvidence={(message, id) => {
+              if (!message.retrievalEvidence) return;
+              setInspectedMessage(message); setHoveredEvidence(id);
+              if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(true);
+            }}
             onSend={handleSend}
             onClear={handleClear}
             onToggleSidebar={() => setSidebarOpen(true)}
@@ -224,7 +251,6 @@ export default function Home() {
             statusText={baseline.status}
             error={baseline.error}
             updating={baseline.updating}
-            emptyHint={`Answers are retrieved by ${method}, and each exchange is offered to the memory.`}
             onHoverEvidence={baseline.setHovered}
             onSend={baseline.ask}
             onClear={baseline.clear}
@@ -236,13 +262,13 @@ export default function Home() {
       {/* Memory management (MIRA-MEM): one import serves every method */}
       <div className={`${page === "memory" && mira ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
         <MemoryPage
-          importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} onMiraJob={receiveJob} baselines={baselines} onRefreshBaselines={refreshBaselines} />}
+          importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} baselines={baselines} />}
           architecture={<MiraArchitecture snapshot={snapshot} onRefresh={refreshMemory} dirty={dirty} onDirty={setDirty} />} />
       </div>
 
       {!available && <MethodPlaceholder method={method} />}
 
-      {page === "todo" && mira && <TodoPage />}
+      {page === "todo" && mira && <TodoPage insights={insights} hasMemory={!!snapshot} onStart={startTodo} onImport={() => setPage("memory")} disabled={sending || working || dirty} />}
     </main>
   );
 }

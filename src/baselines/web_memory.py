@@ -49,7 +49,7 @@ class BaselineRepository:
         result = self.home / identifier
         if not (result / "console.json").is_file():
             raise ValueError("Memory does not exist")
-        return result
+        return result.resolve()
 
     @contextlib.contextmanager
     def lock(self, directory):
@@ -261,7 +261,8 @@ def main():
         repo = BaselineRepository(root, request.get("method"))
         op, identifier = request.get("op"), request.get("memory_id")
         if op == "list":
-            result = repo.list()
+            from mira_mem.demo import demo_list
+            result = demo_list(repo)
         elif op in ("import-history", "import-memory"):
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
@@ -279,7 +280,8 @@ def main():
         elif op == "job":
             result = repo.job(identifier)
         elif op == "service":
-            result = repo.service()
+            from mira_mem.web_prepare import readiness
+            result = readiness(repo, identifier, repo.service())
         elif op in ("ingest", "ask"):
             images = request.get("images") or []
             for upload in images:

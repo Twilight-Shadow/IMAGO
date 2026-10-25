@@ -72,9 +72,20 @@ def data_url(path):
 
 
 def relative(directory, path):
-    """A memory's image as the path the console's asset route takes, or None for an image outside the memory."""
+    """An image inside this memory, including a rebased immutable seed attachment."""
     try:
-        return Path(path).resolve().relative_to(Path(directory).resolve()).as_posix()
+        directory, target = Path(directory).resolve(), Path(path).resolve()
+        if target.is_relative_to(directory):
+            return target.relative_to(directory).as_posix()
+        manifest = directory / "console.json"
+        info = read_json(manifest) if manifest.is_file() else {}
+        for original in info.get("demo_path_aliases", []):
+            base = Path(original).resolve()
+            if target.is_relative_to(base):
+                local = directory / target.relative_to(base)
+                if local.is_file():
+                    return local.relative_to(directory).as_posix()
+        return None
     except (ValueError, TypeError, OSError):
         return None
 
@@ -220,7 +231,7 @@ def run(repo, job, sessions, ingestor, name):
         dump(directory / "job.json", job)
 
     try:
-        progress(status="running", phase="Opening memory")
+        progress(status="running", phase="Retrieving memories" if job["action"] == "ask" else "Ingesting the chat history")
         if job["action"] == "ingest":
             ingest(job, repo, sessions, progress)
         else:
@@ -245,6 +256,14 @@ def queued(repo):
     return sorted(jobs, key=lambda job: job["started_at"])
 
 
+def warm_memories(repo, sessions):
+    """Open the prepared demo stores before reporting ready, keeping them resident for chat."""
+    from mira_mem.demo import demo_list
+    for info in demo_list(repo):
+        if info.get("status") == "ready":
+            sessions.get(info["id"])
+
+
 def serve(method, root, home):
     repo = BaselineRepository(root, method, home)
     lock = (repo.home / "service.lock").open("a")
@@ -257,13 +276,16 @@ def serve(method, root, home):
     try:
         adapter = importlib.import_module(f"baselines.{method}").Memory
         adapter.prepare()                       # the local services this method needs
+        sessions, ingestor = Sessions(repo, adapter), Ingestor(repo)
+        warm_memories(repo, sessions)
     except Exception as error:
         dump(repo.home / "service.json", {**state, "status": "failed", "error": str(error)[:1000]})
         raise
-    sessions, ingestor = Sessions(repo, adapter), Ingestor(repo)
     ingestor.start()
     dump(repo.home / "service.json", {**state, "status": "ready", "ready_at": stamp()})
     while True:
+        from mira_mem.web_prepare import prepare_pending
+        prepare_pending(repo, sessions.get)
         for job in queued(repo):
             try:
                 run(repo, job, sessions, ingestor, METHODS[method])

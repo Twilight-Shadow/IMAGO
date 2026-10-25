@@ -17,7 +17,7 @@ import torch
 
 from .engine import Engine, NodeCache, ball, hypothesis_views
 from .features import query_text
-from .graph import build, store_records
+from .graph import build, store_records, community_associations
 from .model import DMoE
 from .search import Searcher
 
@@ -133,6 +133,7 @@ class EchoBackground:
                 "hypotheses": [[g.ref(v) for v in view] for view in views],
                 "community": [{**g.ref(v), "score": round(best[v], 4)}
                               for v in sorted(found, key=lambda v: (-best[v], v))],
+                "association_edges": community_associations(g, found),
                 "turns": [{"turn_id": t, "weight": round(weight[t], 4)}
                           for t in sorted(chosen, key=lambda t: g.turns[t]["ordinal"])],
                 "seconds": round(time.perf_counter() - start, 3)}
