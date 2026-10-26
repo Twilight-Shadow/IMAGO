@@ -7,7 +7,7 @@ import { useMiraInsights, type MiraTodo } from "@/lib/use-mira-insights";
 import { ImportPage } from "@/components/ImportPage";
 import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
-import { jobRunning, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { jobRunning, memoryAsset, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
@@ -31,7 +31,8 @@ function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessag
   const notes = buildNotes(evidence ?? null);
   return { id: nextId(), role: "agent", time: nowTime(), text: job.result?.answer ?? "", detail: evidence?.factual.blocks ? undefined : explanation(job.result?.reader_output),
     retrievalEvidence: evidence, evidenceJobId: job.id,
-    evidenceIds: [...notes.factual.filter((note) => note.used), ...notes.background].map((note) => note.id) };
+    evidenceIds: [...notes.factual.filter((note) => note.used), ...notes.background].map((note) => note.id),
+    images: (job.result?.answer_images ?? []).map((image) => ({ id: image.id, name: image.id, src: memoryAsset(job.memory_id, image.id) })) };
 }
 
 export default function Home() {
@@ -39,6 +40,8 @@ export default function Home() {
   const [page, setPage] = useState<Page>("memory");
   const [insightsEpoch, setInsightsEpoch] = useState(0);
   const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
+  // The TODO a draft was started from; sending that draft adopts it, which closes the TODO.
+  const adoptedTodo = useRef<MiraTodo | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [askJob, setAskJob] = useState<MemoryJob | null>(null);
   const [inspectedMessage, setInspectedMessage] = useState<ChatMessage | null>(null);
@@ -60,6 +63,7 @@ export default function Home() {
   const pipeline = pipelineFromJob(askJob);
   const { baselines } = useBaselines();
   const insights = useMiraInsights(snapshot?.memory.id ?? null, `${snapshot?.revision ?? 0}:${insightsEpoch}`);
+  const { updateTodo } = insights;
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
@@ -72,7 +76,8 @@ export default function Home() {
     setSnapshot((old) => old && old.memory.id === job.memory_id ? { ...old, memory: { ...old.memory, job } } : old);
     if (job.action !== "ask" || job.id !== awaited.current) return;
     setAskJob(job);
-    if (job.result?.evidence) setEvidence(job.result.evidence);
+    // Evidence appears with the answer: the Reader's report moves the cards it used to the top.
+    if (job.result?.evidence && (job.result.answer != null || !jobRunning(job))) setEvidence(job.result.evidence);
     // Show the answer as soon as the Reader returns; committing the exchange to memory continues after it.
     if (job.result?.answer != null && answered.current !== job.id) {
       answered.current = job.id;
@@ -100,7 +105,7 @@ export default function Home() {
       const last = job?.action === "ask" && jobRunning(job) ? job : null;
       awaited.current = last?.id ?? null;
       answered.current = last?.result?.answer != null ? last.id : null;
-      setAskJob(last); setEvidence(last?.result?.evidence ?? null);
+      setAskJob(last); setEvidence(last?.result?.answer != null ? last.result.evidence ?? null : null);
       setMessages(last?.question != null ? [{ id: nextId(), role: "user", text: last.question, time: "",
         images: [] }, ...(last.result?.answer != null ? [answerMessage(last, last.result?.evidence)] : [])] : []);
       // Warm the resident model service so the first question does not wait for model loading.
@@ -175,15 +180,18 @@ export default function Home() {
         const job = await memoryPost<MemoryJob>(form);
         awaited.current = job.id;
         receiveJob(job);
+        const adopted = adoptedTodo.current;
+        adoptedTodo.current = null;
+        if (adopted) void updateTodo(adopted, "done");
       } catch (e) { setMemoryError(e instanceof Error ? e.message : "Could not send the question"); }
       finally { setSending(false); }
     },
-    [sending, working, dirty, snapshot?.memory, receiveJob]
+    [sending, working, dirty, snapshot?.memory, receiveJob, updateTodo]
   );
 
   /** Clear the conversation; memory layers persist */
   const handleClear = useCallback(() => {
-    setMessages([]); setDraftRequest(null);
+    setMessages([]); setDraftRequest(null); adoptedTodo.current = null;
     releaseChatImages();
     setAskJob(null); setEvidence(null); setInspectedMessage(null);
   }, [releaseChatImages]);
@@ -191,6 +199,7 @@ export default function Home() {
   const startTodo = (todo: MiraTodo) => {
     if (dirty || sending || working) return;
     setMethod("MIRA-MEM"); setPage("chat");
+    adoptedTodo.current = todo;
     setDraftRequest({ id: Date.now(), text: todo.prompt || todo.title });
   };
 
@@ -198,7 +207,8 @@ export default function Home() {
   const baseline = baselines[method] ?? null;
   const available = mira || !!baseline;
   const chatPanel = mira
-    ? <ChatPanel pipeline={pipeline} evidence={inspectedMessage?.retrievalEvidence ?? evidence} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence} />
+    ? <ChatPanel pipeline={pipeline} evidence={inspectedMessage?.retrievalEvidence ?? evidence} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence}
+        answering={!inspectedMessage && (sending || (jobRunning(askJob) && askJob?.result?.answer == null))} />
     : baseline ? <BaselineChatPanel key={method} name={method} baseline={baseline} /> : null;
 
   return (

@@ -1,4 +1,5 @@
 """Parse an explicit answer field; explanations remain available for audit/UI."""
+import contextlib
 import json
 import re
 
@@ -31,18 +32,61 @@ def parse_console_reply(raw, presented_ids):
         value = re.sub(r"\s*```$", "", value)
     if not value:
         raise ValueError("Reader returned an empty reply")
-    if not value.startswith(("{", "[")):
+    embedded = re.search(r'\{\s*"answer"\s*:', value)
+    if embedded and not value.startswith(("{", "[")):
+        value = value[embedded.start():]           # prose followed by the report: the report holds the answer
+    if value.startswith("["):
+        try:
+            listed = json.loads(value, strict=False)
+        except ValueError:
+            if not re.search(r'"answer"\s*:', value):
+                if re.match(r'\[\s*[\[{"]', value):
+                    raise ValueError("Reader returned malformed JSON without a complete answer") from None
+                return value, []            # prose that opens with a bracket, e.g. an image reference
+            if "{" not in value:
+                raise ValueError("Reader returned malformed JSON without a complete answer") from None
+            value = value[value.index("{"):]       # a report wrapped in a list, possibly cut off
+        else:
+            if not (isinstance(listed, list) and listed and isinstance(listed[0], dict)):
+                raise ValueError("Reader returned a JSON list instead of an answer")
+            value = json.dumps(listed[0])
+    if not value.startswith("{"):
         return value, []                    # legacy plain reply: no evidence attribution
-    try:
-        report = json.loads(value)
-    except ValueError:
+    report = None
+    with contextlib.suppress(ValueError):
+        report = json.JSONDecoder(strict=False).raw_decode(value)[0]   # text after the object is ignored
+    report = report if isinstance(report, dict) else {}
+    answer = report.get("answer")
+    if not isinstance(answer, str) or not answer.strip():
         match = re.search(r'"answer"\s*:\s*("(?:\\.|[^"\\])*")', value)
         if not match:
-            raise ValueError("Reader returned malformed JSON without a complete answer") from None
-        report = {"answer": json.loads(match.group(1))}
-    answer = report.get("answer") if isinstance(report, dict) else None
-    if not isinstance(answer, str) or not answer.strip():
-        raise ValueError("Reader must return a nonempty answer string")
+            raise ValueError("Reader must return a nonempty answer string")
+        answer = json.loads(match.group(1), strict=False)
+        if not isinstance(answer, str) or not answer.strip():
+            raise ValueError("Reader must return a nonempty answer string")
     claimed = report.get("used_factual_ids", [])
     used = {bid for bid in claimed if isinstance(bid, str)} if isinstance(claimed, list) else set()
     return answer.strip(), [bid for bid in presented_ids if bid in used]
+
+
+def cited_image_ids(answer, image_ids):
+    """The image IDs an answer names, in order of first mention, among the images the Reader was shown.
+
+    An ID counts written in full (D11:IMG_007) or, when the Reader drops the session part, by a suffix that
+    only one shown image has (IMG_007). IDs the Reader was not shown are never matched.
+    """
+    tails = {}
+    for iid in image_ids:
+        if ":" in iid:
+            tails.setdefault(iid.rsplit(":", 1)[1].casefold(), []).append(iid)
+    first = {}
+    for iid in image_ids:
+        forms = [iid]
+        tail = iid.rsplit(":", 1)[1] if ":" in iid else None
+        if tail and len(tails[tail.casefold()]) == 1:
+            forms.append(tail)
+        for form in forms:
+            match = re.search(rf"(?<![\w:]){re.escape(form)}(?!\w)", answer, flags=re.IGNORECASE)
+            if match and match.start() < first.get(iid, len(answer) + 1):
+                first[iid] = match.start()
+    return sorted(first, key=first.get)

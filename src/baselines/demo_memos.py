@@ -8,6 +8,8 @@ import uuid
 
 def connect(root):
     import psycopg2
+    from .services import ensure_postgres
+    ensure_postgres()                       # an import may come before any VisualMem worker started it
     env = {}
     for line in (Path(root) / "runs/console-memories/memos/memos.env").read_text().splitlines():
         key, _, value = line.partition("=")

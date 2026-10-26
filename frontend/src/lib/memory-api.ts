@@ -5,7 +5,9 @@ export type MemoryJob = {
   phase: string; completed: number; total: number; error?: string; revision?: number;
   question?: string; date?: string; stage?: "retrieval" | "answer" | "update";
   images?: { id: string; name: string }[];
-  result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number } };
+  result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number };
+    /** Remembered images the answer names by ID, in order of first mention */
+    answer_images?: { id: string; turn_id: string | null }[] };
 };
 export type SavedMemory = {
   id: string; name: string; source: string; status: string; revision: number; scenario: string;

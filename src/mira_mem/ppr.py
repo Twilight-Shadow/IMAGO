@@ -21,40 +21,55 @@ def in_window(fact, window):
     return False
 
 
-def query_guided_ppr(entities, facts, terminals, query_vector, settings, window=None):
-    ids = list(entities)
-    positions = {eid: i for i, eid in enumerate(ids)}
+class FactTable:
+    """The fact graph as arrays, in the order of the given dicts: entity positions, each fact's endpoint
+    positions and its vector. Build it once per graph revision and pass it to every query."""
+
+    def __init__(self, entities, facts):
+        self.entity_ids = list(entities)
+        self.positions = {eid: i for i, eid in enumerate(self.entity_ids)}
+        self.facts = list(facts.values())
+        self.u = np.array([self.positions[f["subject_id"]] for f in self.facts], dtype=np.intp)
+        self.v = np.array([self.positions[f["object_id"]] for f in self.facts], dtype=np.intp)
+        self.vectors = np.asarray([f["vector"] for f in self.facts]) if self.facts else None
+
+
+def query_guided_ppr(entities, facts, terminals, query_vector, settings, window=None, table=None):
+    table = table or FactTable(entities, facts)
+    n, positions = len(table.entity_ids), table.positions
     usable = {eid: w for eid, w in terminals.items() if eid in positions and w > 0}
     if not usable:
         return {"facts": [], "iterations": 0, "terminals": {}, "mass": 0.0}
-    eligible = [f for f in facts.values() if in_window(f, window)]
-    seed = np.zeros(len(ids))
+    eligible = np.fromiter((in_window(f, window) for f in table.facts), bool, len(table.facts)) if window \
+        else np.ones(len(table.facts), bool)
+    seed = np.zeros(n)
     for eid, weight in usable.items():
         seed[positions[eid]] = weight
     seed /= seed.sum()
-    if not eligible:
+    if not eligible.any():
         return {"facts": [], "iterations": 0, "terminals": usable, "mass": 1.0}
-    u = np.array([positions[f["subject_id"]] for f in eligible])
-    v = np.array([positions[f["object_id"]] for f in eligible])
+    rows = np.flatnonzero(eligible)
+    whole = len(rows) == len(table.facts)
+    u, v = (table.u, table.v) if whole else (table.u[rows], table.v[rows])
     src, dst = np.r_[u, v], np.r_[v, u]
-    relevance = np.asarray([f["vector"] for f in eligible]) @ query_vector
-    degree = np.bincount(src, minlength=len(ids))
+    relevance = (table.vectors if whole else table.vectors[rows]) @ query_vector
+    degree = np.bincount(src, minlength=n)
     logits = np.r_[relevance, relevance] / settings.ppr_tau - settings.ppr_beta * np.log1p(degree[dst])
-    probability = np.zeros(len(src))
-    for node in np.unique(src):
-        selection = src == node
-        weights = np.exp(logits[selection] - logits[selection].max())
-        probability[selection] = weights / weights.sum()
+    # Softmax over each node's outgoing edges, all nodes at once.
+    peak = np.full(n, -np.inf)
+    np.maximum.at(peak, src, logits)
+    weights = np.exp(logits - peak[src])
+    probability = weights / np.bincount(src, weights=weights, minlength=n)[src]
     dangling = degree == 0
     rank = seed.copy()
     for iteration in range(1, 101):
-        arrived = np.bincount(dst, weights=rank[src] * probability, minlength=len(ids))
+        arrived = np.bincount(dst, weights=rank[src] * probability, minlength=n)
         updated = settings.ppr_alpha * seed + (1 - settings.ppr_alpha) * (arrived + rank[dangling].sum() * seed)
         delta = np.abs(updated - rank).sum()
         rank = updated
         if delta < 1e-6:
             break
-    m = len(eligible)
+    m = len(rows)
     forward, backward = probability[:m].copy(), probability[m:].copy()
     loops = u == v
     forward[loops] = backward[loops] = probability[:m][loops] + probability[m:][loops]
@@ -62,9 +77,8 @@ def query_guided_ppr(entities, facts, terminals, query_vector, settings, window=
     keep = rank >= 0.02 * rank.max()
     for eid in usable:
         keep[positions[eid]] = True
-    candidates = [i for i in range(m) if keep[u[i]] and keep[v[i]]]
-    candidates.sort(key=lambda i: (-flow[i], -relevance[i], eligible[i]["id"]))
-    ranked = [{**eligible[i], "flow": float(flow[i]), "relevance": float(relevance[i])}
+    candidates = np.flatnonzero(keep[u] & keep[v]).tolist()
+    candidates.sort(key=lambda i: (-flow[i], -relevance[i], table.facts[rows[i]]["id"]))
+    ranked = [{**table.facts[rows[i]], "flow": float(flow[i]), "relevance": float(relevance[i])}
               for i in candidates[:settings.fact_k]]
     return {"facts": ranked, "iterations": iteration, "terminals": usable, "mass": float(rank.sum())}
-

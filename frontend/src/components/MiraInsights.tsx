@@ -8,7 +8,7 @@ const quietButton = "rounded-md px-2 py-1 text-[11px] text-[#8A7764] transition-
 export function MiraRecap({ insights, hasMemory, hidden = false }: { insights: MiraInsightsState; hasMemory: boolean; hidden?: boolean }) {
   const [expanded, setExpanded] = useState(true);
   if (!hasMemory || hidden) return null;
-  return <section aria-label="Conversation recap" className="mx-auto w-full max-w-[760px] rounded-xl border border-[#E6DED4] bg-[#FBF8F3] px-4 py-3">
+  return <section aria-label="Conversation recap" className="mx-auto w-full max-w-[960px] rounded-xl border border-[#E6DED4] bg-[#FBF8F3] px-4 py-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
       <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="flex items-center gap-2 text-[12px] font-medium text-[#65513F]">
         <span aria-hidden className="text-[#A48A70]">{expanded ? "⌄" : "›"}</span>Recap

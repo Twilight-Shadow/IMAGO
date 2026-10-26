@@ -269,7 +269,9 @@ class Memory:
                 if self.__class__._models is None:
                     import torch
                     torch.set_num_threads(4)
-                    self.__class__._models = MiraModels.load(self.directory.parent / "vectors.sqlite3", device="cpu")
+                    from . import services
+                    # One cache per process, in Omni's console home: never inside a memory or a demo session.
+                    self.__class__._models = MiraModels.load(services.HOME / "omni" / "vectors.sqlite3", device="cpu")
                 models = self.__class__._models
         self.memory = open_memory(self.directory / "memory", models, getattr(models, "llm_config", ROOT / "llm.json"))
         self.memory.build_bm25_index()

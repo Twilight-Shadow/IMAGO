@@ -5,9 +5,11 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import uuid
 
 SCENARIO = "Baking_Dessert_Daily_Life_Skill"
@@ -25,7 +27,7 @@ def _active(root):
 
 
 def demo_list(repo):
-    """Expose only the current demo, while keeping older copies on disk."""
+    """Expose only the current demo."""
     active = _active(repo.root) if hasattr(repo, "root") else None
     if active:
         method = getattr(repo, "method", "mira")
@@ -101,6 +103,89 @@ def _memos(root, operation, snapshot, user_id):
         raise RuntimeError("Could not prepare the independent VisualMem text store")
 
 
+def _copies(repos, keep=None):
+    """Working copies linked into the consoles, except those of session keep: (method, link, directory, manifest).
+    A dangling link counts; a linked memory that is not a demo copy does not."""
+    found = []
+    for method, repo in repos.items():
+        for link in repo.home.iterdir():
+            if not link.is_symlink() or not re.fullmatch(r"[a-f0-9]{32}", link.name):
+                continue
+            directory = link.resolve()
+            try:
+                manifest = json.loads((directory / "console.json").read_text())
+            except (OSError, ValueError):
+                manifest = {}
+            if directory.exists() and manifest.get("source") != "demo-copy":
+                continue
+            if keep and manifest.get("demo_session") == keep:
+                continue
+            found.append((method, link, directory, manifest))
+    return found
+
+
+def _answering(repo, identifier):
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        job = repo.job(identifier)              # a job whose worker died is reported failed
+        return bool(job) and job["status"] in ("queued", "running")
+    return False
+
+
+def _busy(repo, identifier):
+    """Still answering a question, or still storing an answered exchange (counted while its worker is alive)."""
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        info = repo.info(identifier)
+        job = info.get("job")
+        return bool(job and job["status"] in ("queued", "running")) or bool((info.get("update") or {}).get("active"))
+    return False
+
+
+def _retire(root, repos, seed, keep):
+    """Remove every working copy except session keep: its console links, its VisualMem text namespace and its
+    files, including session folders no console links to any more. A session with a copy still at work is left
+    whole, and so is one whose text namespace could not be discarded; the next import removes them. The seeds and
+    their text namespace are never touched."""
+    sessions_root = Path(seed["sessions_root"]).resolve()
+    templates = [Path(template["path"]).resolve() for template in seed["templates"].values()]
+    protected = {template.get("visual_store_user_id") for template in seed["templates"].values()}
+    groups = {}                                 # session folder (None: unknown) -> its links, namespaces, busy flag
+
+    def group(workspace):
+        return groups.setdefault(workspace, {"links": [], "namespaces": set(), "busy": False})
+
+    for method, link, directory, manifest in _copies(repos, keep):
+        session = manifest.get("demo_session")
+        entry = group(directory.parent if session and directory.parent.name == session else None)
+        entry["links"].append(link)
+        if method == "visualmem" and manifest.get("source", "demo-copy") == "demo-copy":
+            entry["namespaces"].add("visualmem_" + link.name)
+        entry["busy"] = entry["busy"] or (directory.exists() and _busy(repos[method], link.name))
+    if sessions_root.is_dir():
+        for workspace in sessions_root.iterdir():
+            if workspace.is_dir() and re.fullmatch(r"[a-f0-9]{32}", workspace.name) and workspace.name != keep:
+                entry = group(workspace)
+                with contextlib.suppress(OSError, ValueError, KeyError):
+                    manifest = json.loads((workspace / "visualmem/console.json").read_text())
+                    if manifest.get("source") == "demo-copy":
+                        entry["namespaces"].add("visualmem_" + manifest["id"])
+    for workspace, entry in groups.items():
+        if entry["busy"]:
+            continue
+        for link in entry["links"]:
+            link.unlink(missing_ok=True)
+        discarded = True
+        for user in entry["namespaces"] - protected:
+            try:
+                _memos(root, "discard", seed["memos_snapshot"], user)
+            except Exception as error:
+                discarded = False
+                print(f"Could not discard demo text namespace {user}: {error}", file=sys.stderr)
+        if (workspace is None or not discarded or workspace == sessions_root
+                or any(workspace == t or workspace in t.parents or t in workspace.parents for t in templates)):
+            continue
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
 def _copy_template(method, template, destination, identifier, session):
     from .web_memory import dump, stamp
     source = Path(template["path"]).resolve()
@@ -122,12 +207,13 @@ def _copy_template(method, template, destination, identifier, session):
 
 
 def open_demo(root):
-    """Create all five working copies, then atomically publish the new import.
+    """Create all five working copies from the read-only seeds, atomically publish the new import, then remove
+    every earlier working copy, so no earlier conversation reaches the new one.
 
-    Never copy from the active demo. Failed imports leave the previous selection
-    intact; cleanup touches only directories and namespaces created by this call.
+    Never copy from the active demo. A failed import leaves the previous selection intact; its cleanup touches
+    only directories and namespaces created by this call.
     """
-    from .web_memory import dump, stamp
+    from .web_memory import Conflict, dump, stamp
     root = Path(root).resolve()
     runs = root / "runs"
     runs.mkdir(exist_ok=True)
@@ -143,6 +229,8 @@ def open_demo(root):
         for method, template in seed["templates"].items():
             if not (Path(template["path"]) / "console.json").is_file():
                 raise ValueError(f"Original {method} seed is missing")
+        if any(_answering(repos[method], link.name) for method, link, _, _ in _copies(repos)):
+            raise Conflict("Wait for the current answer to finish before importing again")
         session = uuid.uuid4().hex
         storage = Path(seed["sessions_root"]).resolve()
         storage.mkdir(parents=True, exist_ok=True)
@@ -168,7 +256,6 @@ def open_demo(root):
                 links.append(link)
             result = _describe(root, ids)
             dump(runs / "demo-active.json", {"session": session, "ids": ids, "created_at": stamp()})
-            return result
         except BaseException:
             if text_user:
                 with contextlib.suppress(Exception):
@@ -177,3 +264,8 @@ def open_demo(root):
                 link.unlink(missing_ok=True)
             shutil.rmtree(workspace)
             raise
+        try:
+            _retire(root, repos, seed, session)
+        except Exception as error:              # the new import is published; leftovers go at the next import
+            print(f"Could not remove earlier demo copies: {error}", file=sys.stderr)
+        return result

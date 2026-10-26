@@ -245,10 +245,21 @@ class Updater(threading.Thread):
             except (OSError, ValueError, KeyError) as error:
                 print(f"cannot resume updates of {path.parent.name}: {error}", flush=True)
 
+    def release_removed(self):
+        """Close this thread's memories whose working copy a newer demo import removed."""
+        for identifier in [key for key in self.sessions if not (self.repo.home / key).exists()]:
+            self.sessions.pop(identifier).close()
+
     def run(self):
         while True:
-            identifier, batch = self.queue.get()
             try:
+                identifier, batch = self.queue.get(timeout=5)
+            except queue.Empty:
+                self.release_removed()
+                continue
+            try:
+                if not (self.repo.home / identifier).exists():
+                    continue                    # the working copy was removed; its pending turns went with it
                 self.record(identifier, batch, status="running", started_at=stamp())
                 with self.locks.hold(identifier):
                     if identifier not in self.sessions:
@@ -261,7 +272,8 @@ class Updater(threading.Thread):
                     self.record(identifier, batch, status="done", revision=store.revision, finished_at=stamp())
             except Exception as error:
                 # The turns stay pending and rejoin the open cache, so a later cache commits them.
-                self.record(identifier, batch, status="failed", error=str(error)[:1000], finished_at=stamp())
+                with contextlib.suppress(OSError, ValueError):
+                    self.record(identifier, batch, status="failed", error=str(error)[:1000], finished_at=stamp())
                 session = self.sessions.pop(identifier, None)
                 if session:
                     session.close()
@@ -303,7 +315,17 @@ def ask(job, session, updater, identifier, progress):
     # The turn joined the open topic cache; a cache it closed is committed by the update thread.
     taken = updater.committing(identifier)
     update = {"committing": closed, "open_cache": sum(t not in taken for t in store.meta("pending", []))}
-    progress(result={"answer": answer, "reader_output": trace["reader_output"], "evidence": found, "update": update})
+    progress(result={"answer": answer, "reader_output": trace["reader_output"], "evidence": found, "update": update,
+                     "answer_images": answer_images(answer, trace, current)})
+
+
+def answer_images(answer, trace, current):
+    """Remembered images the answer names by ID, attached to the reply; the question's own uploads are not."""
+    from .answers import cited_image_ids
+    from .context import referenced_images
+    uploads = {image["id"] for image in current["user_images"]}
+    shown = {iid: tid for iid, tid in referenced_images(trace["qa_parts"]).items() if iid not in uploads}
+    return [{"id": iid, "turn_id": shown[iid]} for iid in cited_image_ids(answer, list(shown))]
 
 
 def run(repo, job, models, sessions, updater, locks):
@@ -389,6 +411,8 @@ def serve(root, home):
                 sessions[identifier] = Session(repo, identifier, models, echo=True)
     while True:
         from .web_prepare import prepare_pending
+        for identifier in [key for key in sessions if not (repo.home / key).exists()]:
+            sessions.pop(identifier).close()   # replaced by a newer demo import
         prepare_pending(repo, open_for_chat)
         for job in queued(repo):
             try:

@@ -8,7 +8,7 @@ import numpy as np
 from .prompts import PLANNER
 from .context import planner_parts, provenance_context, message_text, echo_context
 from .matching import NativeMatcher
-from .ppr import query_guided_ppr
+from .ppr import FactTable, query_guided_ppr
 from .util import normalize, stable_id
 from .vision import image_view
 from .index import CosineIndex
@@ -161,7 +161,7 @@ class Retriever:
         self._reset_indexes()
 
     def _reset_indexes(self):
-        self._revision, self._graph = None, None
+        self._revision, self._graph, self._fact_table = None, None, None
         self.entity_index, self.episode_index, self.visual_index = CosineIndex(), CosineIndex(), CosineIndex()
         self.visual_rows = {}
         self.sending_index, self.sending_rows = CosineIndex(), {}
@@ -216,6 +216,12 @@ class Retriever:
             self._reset_indexes()
             raise
         return self._graph
+
+    def fact_table(self, graph):
+        """The fact graph as PPR arrays, built once per memory revision instead of once per question."""
+        if self._fact_table is None or self._fact_table[0] != self._revision:
+            self._fact_table = (self._revision, FactTable(graph["entity"], graph["fact"]))
+        return self._fact_table[1]
 
     def _plan(self, current, planner_input):
         """Retry malformed plans against the same input; never guess missing anchors."""
@@ -286,7 +292,7 @@ class Retriever:
                 match["terminals"] = dict(zip(top, map(float, weights)))
                 match["source"] = "entity_similarity_fallback"
             ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
-                                   self.settings, plan["time_window"])
+                                   self.settings, plan["time_window"], table=self.fact_table(graph))
             facts = ppr["facts"]
             for fact in facts:
                 for ev in fact["evidence"]:

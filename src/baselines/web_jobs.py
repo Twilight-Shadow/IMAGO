@@ -20,6 +20,7 @@ An adapter is a class Memory(directory, info) with
   save(), close()
 """
 import base64
+import contextlib
 import dataclasses
 import fcntl
 import importlib
@@ -116,6 +117,17 @@ class Sessions:
             except Exception:
                 pass
 
+    def release_removed(self):
+        """Close memories whose working copy a newer demo import removed, once no thread is using them."""
+        with self.guard:
+            removed = [(key, session) for key, session in self.open.items() if not (self.repo.home / key).exists()]
+        for identifier, session in removed:
+            if session.lock.acquire(blocking=False):
+                try:
+                    self.drop(identifier)
+                finally:
+                    session.lock.release()
+
 
 class Ingestor(threading.Thread):
     """Offers answered exchanges to their memories, one at a time, after the answer is shown. ingest.json counts the
@@ -126,7 +138,7 @@ class Ingestor(threading.Thread):
         self.repo, self.queue, self.guard, self.active = repo, queue.Queue(), threading.Lock(), {}
 
     def record(self, identifier, last=None):
-        with self.guard:
+        with self.guard, contextlib.suppress(OSError, ValueError):   # a removed working copy has nothing to record
             path = self.repo.directory(identifier) / "ingest.json"
             state = read_json(path) if path.is_file() else {}
             state["active"] = self.active.get(identifier, 0)
@@ -145,6 +157,8 @@ class Ingestor(threading.Thread):
             session, question, answer, day, user, images = self.queue.get()
             last = {"status": "failed", "at": stamp()}
             try:
+                if not (self.repo.home / session.identifier).exists():
+                    continue                    # the working copy was removed by a newer demo import
                 with session.lock:
                     result = session.memory.offer(question, answer, images, day, user)
                     session.memory.save()
@@ -285,6 +299,7 @@ def serve(method, root, home):
     dump(repo.home / "service.json", {**state, "status": "ready", "ready_at": stamp()})
     while True:
         from mira_mem.web_prepare import prepare_pending
+        sessions.release_removed()
         prepare_pending(repo, sessions.get)
         for job in queued(repo):
             try:

@@ -247,3 +247,5 @@ class Memory:
 
     def close(self):
         self.system.semantic_store.close()
+        from milvus_lite.server_manager import server_manager_instance
+        server_manager_instance.release_server(str(self.directory / "memory" / "semantic.db"))   # its milvus-lite server

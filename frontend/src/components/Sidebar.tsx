@@ -96,10 +96,12 @@ export function NavRail({ method, onMethodChange, page, onPage, locked }: {
 }
 
 /** MIRA-MEM beside the conversation: the retrieval pipeline above the evidence of the latest question. */
-export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHoverEvidence, inspection, onLatestEvidence }: {
+export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHoverEvidence, inspection, onLatestEvidence, answering = false }: {
   inspection?: boolean; onLatestEvidence?: () => void;
   pipeline: PipelineState; evidence: RetrievalEvidence | null; memoryId: string | null;
   hoveredEvidence: string | null; onHoverEvidence: (id: string | null) => void;
+  /** The latest question is still being answered; its evidence appears with the answer */
+  answering?: boolean;
 }) {
   const [evidenceKind, setEvidenceKind] = useState<EvidenceKind>("factual");
   useEffect(() => {
@@ -112,7 +114,7 @@ export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHov
         : <PipelineSection steps={{ ...pipeline }} idle={!evidence}><PipelinePanel state={pipeline} /></PipelineSection>}
       <div className="min-h-0 flex-1 overflow-y-auto scroll-dark px-5 pb-4 pt-3">
         <EvidencePanel evidence={evidence} memoryId={memoryId} activeKind={evidenceKind} onSelectKind={setEvidenceKind}
-          hoveredEvidence={hoveredEvidence} onHoverEvidence={onHoverEvidence} />
+          hoveredEvidence={hoveredEvidence} onHoverEvidence={onHoverEvidence} answering={answering} />
       </div>
     </div>
   );

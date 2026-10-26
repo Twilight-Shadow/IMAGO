@@ -745,8 +745,10 @@ class Repository:
         path = self.home / "service.json"
         if self.service_alive():
             return read_json(path)
+        # The project's own environment, whichever interpreter (a staging copy, a tool) asked for the service.
+        python = self.root / ".venv/bin/python"
         with (self.home / "service.log").open("ab") as log:
-            process = subprocess.Popen([sys.executable, "-m", "mira_mem.web_jobs", str(self.root), str(self.home)],
+            process = subprocess.Popen([str(python) if python.is_file() else sys.executable, "-m", "mira_mem.web_jobs", str(self.root), str(self.home)],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
                 cwd=self.root, env={**os.environ, "PYTHONPATH": str(self.root / "src"), "PYTHONUNBUFFERED": "1"})
         for _ in range(100):                    # the service publishes its state before loading models

@@ -160,16 +160,17 @@ function Empty({ children }: { children: React.ReactNode }) {
   return <p className="rounded-xl border border-ink-line bg-[#EFF0F1] p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
 }
 
-export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, hoveredEvidence, onHoverEvidence }: {
+export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, hoveredEvidence, onHoverEvidence, answering = false }: {
   evidence: RetrievalEvidence | null; memoryId: string | null;
   activeKind: EvidenceKind; onSelectKind: (kind: EvidenceKind) => void;
   hoveredEvidence: string | null; onHoverEvidence: (id: string | null) => void;
+  answering?: boolean;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const notes = buildNotes(evidence);
   const tabs = <div className="flex gap-1 rounded-lg bg-[#EAEBEC] p-1">{(['factual', 'background'] as EvidenceKind[]).map((kind) => <button type="button" key={kind} aria-pressed={activeKind === kind} onClick={() => onSelectKind(kind)} className={`flex-1 rounded-md px-3 py-2 text-[12px] ${activeKind === kind ? 'bg-[#DADBDE] text-[#1F2023]' : 'text-[#60656C] hover:text-[#0D0D0D]'}`}>{kind === 'factual' ? 'Factual' : 'Background'}<span className="ml-2 text-[10px] opacity-60">{kind === 'factual' ? notes.factual.length : notes.background.length}</span></button>)}</div>;
   let body: React.ReactNode;
-  if (!evidence) body = <Empty>Ask a question to see its evidence.</Empty>;
+  if (!evidence) body = <Empty>{answering ? "The evidence appears with the answer." : "Ask a question to see its evidence."}</Empty>;
   else if (activeKind === 'factual') {
     body = !notes.factual.length ? <Empty>No factual evidence for this question.</Empty>
       : notes.factual.map((note) => <ConversationNote key={note.id} note={note} evidence={evidence} memoryId={memoryId} highlighted={hoveredEvidence === note.id} onHover={onHoverEvidence} onImage={setPreview} />);

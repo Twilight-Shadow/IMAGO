@@ -236,6 +236,22 @@ def qa_parts(current, trace, pending, current_images=None):
     return parts
 
 
+def referenced_images(parts):
+    """Every image the Reader input refers to, as pixels or as an [IMAGE id] marker, with the interaction that
+    sent it, in order of appearance."""
+    images, turn = {}, None
+    for part in parts:
+        if part["type"] == "image":
+            images.setdefault(part["image_id"], part.get("origin_turn"))
+            continue
+        for line in part["text"].splitlines():
+            header = re.match(r"(?:CURRENT )?INTERACTION (\S+) DATE ", line)
+            turn = header.group(1) if header else turn
+            for iid in re.findall(r"\[IMAGE ([^\]\s]+)\]", line):
+                images.setdefault(iid, turn)
+    return images
+
+
 def qa_context(current, trace, pending, current_images=None):
     return "\n".join(p["text"] if p["type"] == "text" else f"[ORIGINAL IMAGE {p['image_id']}]"
                      for p in qa_parts(current, trace, pending, current_images))

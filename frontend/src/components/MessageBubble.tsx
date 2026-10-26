@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { ChatMessage } from "@/lib/mock";
+import { ChatMessage, type ChatImage } from "@/lib/mock";
 import { ImageLightbox, type PreviewImage } from "./ImageLightbox";
 
 /** Basic Markdown of a reply: paragraphs, bullet/numbered lists, headings and **bold**. React elements only; no HTML is interpreted. */
@@ -57,6 +57,26 @@ function UserAvatar() {
         <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.33 0-8 1.67-8 5v1h16v-1c0-3.33-4.67-5-8-5Z" />
       </svg>
     </span>
+  );
+}
+
+/** Remembered images a reply names by ID, attached under its text; an image the memory cannot serve is left out. */
+function AnswerImages({ images, onOpen }: { images: ChatImage[]; onOpen: (image: PreviewImage) => void }) {
+  const [failed, setFailed] = useState<Set<string>>(() => new Set());
+  const shown = images.filter((image) => !failed.has(image.id));
+  if (!shown.length) return null;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2">
+      {shown.map((image) => (
+        <figure key={image.id} className="w-28 space-y-1">
+          <button type="button" aria-label={`View image ${image.name}`} onClick={() => onOpen({ src: image.src, caption: image.name })} className="block w-full overflow-hidden rounded-lg border border-paper-line bg-[#EFEDE8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={image.src} alt={image.name} loading="lazy" onError={() => setFailed((old) => new Set(old).add(image.id))} className="h-28 w-full object-cover" />
+          </button>
+          <figcaption className="truncate font-mono text-[10px] text-[#838174]" title={image.name}>{image.name}</figcaption>
+        </figure>
+      ))}
+    </div>
   );
 }
 
@@ -141,6 +161,7 @@ export function MessageBubble({
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
             {message.streaming ? text : <Rich text={text} />}
             {message.streaming && <span className="stream-caret" aria-hidden />}
+            {!message.streaming && !!message.images?.length && <AnswerImages images={message.images} onOpen={setPreview} />}
             {!message.streaming && message.detail && <p className="mt-2 whitespace-pre-line border-t border-paper-line pt-2 text-[12px] leading-relaxed text-[#6B6F7A]">{message.detail}</p>}
             {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
               <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} onInspect={onInspectEvidence} />
@@ -149,6 +170,7 @@ export function MessageBubble({
         </div>
       </div>
       <div className="mt-1 pl-10 font-mono text-[10px] text-[#838174]">{agentName} · {message.time}</div>
+      {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
     </div>
   );
 }

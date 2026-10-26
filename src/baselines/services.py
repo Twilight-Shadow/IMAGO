@@ -59,14 +59,19 @@ def memos_env():
     return values
 
 
-def ensure_memos():
-    ensure_gateway()
-    if up(f"{MEMOS}/docs"):
-        return
+def ensure_postgres():
     base, pg = HOME / "memos", ROOT / ".venvs/memos-pg/bin"
     if subprocess.run([pg / "pg_ctl", "-D", base / "pgdata", "status"], capture_output=True).returncode != 0:
         subprocess.run([pg / "pg_ctl", "-D", base / "pgdata", "-l", base / "postgres.log", "-w", "start",
                         "-o", f"-p {POSTGRES_PORT} -k {base} -c listen_addresses=127.0.0.1"], check=True, capture_output=True)
+
+
+def ensure_memos():
+    ensure_gateway()
+    if up(f"{MEMOS}/docs"):
+        return
+    base = HOME / "memos"
+    ensure_postgres()
     detach([ROOT / ".venvs/visualmem/bin/python", "-m", "baselines.memos_server", "--port", str(MEMOS_PORT)], base / "memos.log",
            {**memos_env(), "PYTHONPATH": str(ROOT / "src"), "HOME": str(base / "home"), "PYTHONUNBUFFERED": "1"}, cwd=base)
     wait(f"{MEMOS}/docs", 300, "The MemOS server")
