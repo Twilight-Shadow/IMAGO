@@ -42,7 +42,7 @@ class NativeMatcher:
         qedges = [(sorted({qpos[q] for q in e["vertices"]}), np.ascontiguousarray(v, dtype=np.float32))
                   for e, v in zip(edges, vectors)]
         native = self.index.match(len(nodes), nodes.ravel(), qedges, k=settings.match_k,
-                                  eps=0.0, tau_node=-2.0, tau_edge=-2.0)
+                                  eps=0.0, tau_node=settings.match_tau, tau_edge=settings.match_tau)
         top = native["topk"]
         if native["feasible"] and top:
             scores = np.asarray([m["raw"] for m in top], dtype=np.float64)

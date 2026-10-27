@@ -13,6 +13,8 @@ export type SceneNode = Point & {
   quiet?: boolean;
   /** Shown, with its name on hover, but not selectable */
   inert?: boolean;
+  /** MGIDT/MG image thumbnail source; drawn only when zoomed in. */
+  visual?: { imageId: string; cropId?: string };
 };
 export type SceneEdge = {
   a: Point; b: Point; color: string; key: string; dashed?: boolean; arrow?: boolean; fact?: FactRecord; bend?: number;
@@ -23,6 +25,8 @@ export type SceneEdge = {
 };
 export type SceneHull = {
   id: string; path: string; label: string; color: string; x: number; y: number; bounds: Bounds;
+  /** Entity IDs bound by this hyperedge, used when focusing from a member node. */
+  members?: string[];
   /** Outline and fill opacity while nothing is selected */
   alpha?: number; fill?: number;
 };
@@ -70,13 +74,13 @@ function connectedOrder(neighbours: number[][]) {
 }
 
 // Small components are pulled in harder than the main one, so they gather around it instead of on a distant ring;
-// in the TKG the best-connected node is held at the centre, so the rest arranges itself around it.
+// in the MMKG the best-connected node is held at the centre, so the rest arranges itself around it.
 const MAIN_GRAVITY = 0.035, SIDE_GRAVITY = 0.12, HUB_GRAVITY = 0.5;
 const pull = (main: Uint8Array, i: number, hub: number) => i === hub ? HUB_GRAVITY : main[i] ? MAIN_GRAVITY : SIDE_GRAVITY;
 const busiest = (neighbours: number[][]) => neighbours.reduce((best, list, i) => list.length > neighbours[best].length ? i : best, 0);
 
 const factEdge = (fact: FactRecord, a: Point, b: Point): SceneEdge => ({
-  key: "fact-" + fact.id, a, b, color: "#3B587F", arrow: true, fact,
+  key: "fact-" + fact.id, a, b, color: "#2E4A6E", arrow: true, fact, width: 1.5, alpha: 0.5,
   ends: [recordKey({ kind: "fact", id: fact.id }), recordKey({ kind: "entity", id: fact.subject_id }), recordKey({ kind: "entity", id: fact.object_id })],
 });
 
@@ -146,7 +150,8 @@ function layoutHypergraph(episodes: EpisodeRecord[], names: Map<string, string>,
 function outline(group: Group, padding: number, labelled = true): SceneHull {
   const box = extent(group.points, padding);
   return { id: group.episode.id, color: group.color, label: labelled ? group.episode.description : "", path: hyperedgeHull(group.points, padding),
-    x: box.x + padding, y: box.y - 11, bounds: box };
+    x: box.x + padding, y: box.y - 11, bounds: box,
+    members: [...new Set(group.episode.bindings.map((binding) => binding.entity_id))] };
 }
 
 /** Episodic hypergraph: episodes as outlines around their entities, overlapping on the entities they share. */
@@ -156,10 +161,10 @@ function hypergraph(graph: Graph): MemoryScene {
   const { nodes, groups } = layoutHypergraph([...graph.episode].sort(byId), names, "hg-", [...names.keys()].filter((id) => !bound.has(id)).sort());
   const hulls = groups.map((group) => outline(group, 30));
   const corners = hulls.flatMap((h) => [{ x: h.bounds.x, y: h.bounds.y - 24 }, { x: h.bounds.x + Math.max(h.bounds.width, 190), y: h.bounds.y + h.bounds.height }]);
-  return { nodes, edges: [], hulls, planes: [], bounds: extent([...nodes, ...corners], 40), labelScale: 0.65 };
+  return { nodes, edges: [], hulls, planes: [], bounds: extent([...nodes, ...corners], 40), labelScale: 0.65, labelSize: 24 };
 }
 
-/** Temporal KG: every entity, each fact an arrow, laid out as a graph whose small components stay close. */
+/** Multimodal KG: every entity, each fact an arrow, laid out as a graph whose small components stay close. */
 function knowledgeGraph(graph: Graph): MemoryScene {
   const entities = [...graph.entity].sort(byId), slot = new Map(entities.map((e, i) => [e.id, i]));
   const neighbours = entities.map(() => [] as number[]), pairs = new Set<string>(), links: ForceLink[] = [];
@@ -175,13 +180,16 @@ function knowledgeGraph(graph: Graph): MemoryScene {
     const g = pull(main, i, hub);
     return { ...seedPosition(rank[i], 20), r: 24, charge: -90, sx: g, sy: g };
   }), links, { iterations: 180 });
-  const nodes: SceneNode[] = entities.map((e, i) => ({ ...at[i], key: "tkg-" + e.id, label: e.name, color: "#30AB86", selection: { kind: "entity", id: e.id } }));
+  const visual = new Map<string, { imageId: string; cropId?: string }>();
+  for (const link of graph.alignment) visual.set(link.entity_id, { imageId: link.image_id, cropId: link.crop_id });
+  const nodes: SceneNode[] = entities.map((e, i) => ({ ...at[i], key: "tkg-" + e.id, label: e.name, color: "#30AB86",
+    selection: { kind: "entity", id: e.id }, visual: visual.get(e.id) }));
   const edges = graph.fact.flatMap((fact) => {
     const a = slot.get(fact.subject_id), b = slot.get(fact.object_id);
     return a == null || b == null ? [] : [factEdge(fact, at[a], at[b])];
   });
   bendParallel(edges);
-  return { nodes, edges, hulls: [], planes: [], bounds: extent(nodes, 80), labelScale: 0.45, labelSize: 18 };
+  return { nodes, edges, hulls: [], planes: [], bounds: extent(nodes, 80), labelScale: 0.45, labelSize: 24 };
 }
 
 /** MGIDT: one decomposition tree per image (image → regions → objects), in rows. */
@@ -204,9 +212,12 @@ function imageForest(graph: Graph): MemoryScene {
     const treeWidth = Math.max(300, leaf * 120 + 80);
     if (left > 60 && left + treeWidth > 3600) { left = 60; top += rowHeight + 180; rowHeight = 0; }
     const at = (id: string) => { const p = tree.get(id)!; return { x: p.x + left, y: p.y + top }; };
-    nodes.push({ ...at(image.root_id), key: "image-" + image.id, label: image.caption || image.id, color: "#D88B12", selection: { kind: "image", id: image.id } });
+    nodes.push({ ...at(image.root_id), key: "image-" + image.id, label: image.caption || image.id, color: "#D88B12",
+                 selection: { kind: "image", id: image.id }, visual: { imageId: image.id } });
     for (const crop of image.crops) {
-      nodes.push({ ...at(crop.id), key: "crop-" + image.id + crop.id, label: crop.labels.join(", "), color: "#96691D", selection: { kind: "crop", id: image.id, cropId: crop.id } });
+      nodes.push({ ...at(crop.id), key: "crop-" + image.id + crop.id, label: crop.labels.join(", "), color: "#96691D",
+                   selection: { kind: "crop", id: image.id, cropId: crop.id },
+                   visual: { imageId: image.id, cropId: crop.id } });
       edges.push({ key: "parent-" + image.id + crop.id, a: at(crop.parent_id), b: at(crop.id), color: "#7A6138", arrow: true });
     }
     rowHeight = Math.max(rowHeight, depthMax * 130 + 90);
@@ -214,7 +225,7 @@ function imageForest(graph: Graph): MemoryScene {
     height = Math.max(height, top + rowHeight + 100);
     left += treeWidth + 80;
   }
-  return { nodes, edges, hulls: [], planes: [], bounds: { x: 0, y: 0, width, height }, labelScale: 0.45, labelSize: 18 };
+  return { nodes, edges, hulls: [], planes: [], bounds: { x: 0, y: 0, width, height }, labelScale: 0.45, labelSize: 24 };
 }
 
 const PLANE = { width: 1100, height: 560, skew: 0.5, squash: 0.46, gap: 160, left: 60, top: 70 };
@@ -346,7 +357,7 @@ function overview(snapshot: MemorySnapshot): MemoryScene {
   const corners = (layer: number) => [project(layer, { x: 0, y: 0 }), project(layer, { x: PLANE.width, y: 0 }), project(layer, { x: PLANE.width, y: PLANE.height }), project(layer, { x: 0, y: PLANE.height })];
   const planes: ScenePlane[] = [
     { view: "episodic", title: "Episodic hypergraph", color: "#156CE3", corners: corners(0) },
-    { view: "tkg", title: "Temporal KG", color: "#2B9A7D", corners: corners(1) },
+    { view: "tkg", title: "Multimodal KG", color: "#2B9A7D", corners: corners(1) },
     { view: "image", title: "MGIDT", color: "#B67A13", corners: corners(2) },
   ];
   return { nodes, edges, hulls, planes, bounds: extent(planes.flatMap((plane) => plane.corners), 50), labelScale: 1 };

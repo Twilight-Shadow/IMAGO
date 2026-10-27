@@ -1,74 +1,222 @@
 "use client";
 
 import { useState } from "react";
-import type { MiraInsightsState, MiraTodo } from "@/lib/use-mira-insights";
+import type { KnowledgeOption, KnowledgeUpdate, MiraInsightsState, MiraTodo } from "@/lib/use-mira-insights";
+import { DISABLED_RECAP, RECAP_ENABLED } from "@/lib/use-mira-insights";
 
-const quietButton = "rounded-md px-2 py-1 text-[11px] text-[#8A7764] transition-colors hover:bg-[#F1EBE3] hover:text-[#493A2C] disabled:opacity-40";
+const quietButton = "rounded-md px-2 py-1 text-[11px] text-[#71717A] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] disabled:opacity-40";
+const sectionTitle = "text-[17px] font-semibold tracking-[-0.02em] text-[#27272A]";
+// Keep the TODO page as a local preview while its backend actions are paused.
+const TODO_LIVE = false;
+
+function tripleText(value: { subject: string; predicate: string; object: string }) {
+  return `${value.subject} · ${value.predicate} · ${value.object}`;
+}
 
 export function MiraRecap({ insights, hasMemory, hidden = false }: { insights: MiraInsightsState; hasMemory: boolean; hidden?: boolean }) {
   const [expanded, setExpanded] = useState(true);
   if (!hasMemory || hidden) return null;
-  return <section aria-label="Conversation recap" className="mx-auto w-full max-w-[960px] rounded-xl border border-[#E6DED4] bg-[#FBF8F3] px-4 py-3">
+  const text = RECAP_ENABLED
+    ? insights.data?.recap?.text || (insights.busy ? "Looking back through your recent conversations…" : "Your recent conversation recap will appear here.")
+    : DISABLED_RECAP;
+  return <section aria-label="Conversation recap" className="mx-auto w-full max-w-[960px] rounded-xl border border-[#E5E7EB] bg-[#F4F4F5] px-4 py-3">
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="flex items-center gap-2 text-[12px] font-medium text-[#65513F]">
-        <span aria-hidden className="text-[#A48A70]">{expanded ? "⌄" : "›"}</span>Recap
+      <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)} className="flex items-center gap-2 text-[12px] font-medium text-[#3F3F46]">
+        <span aria-hidden className="text-[#71717A]">{expanded ? "⌄" : "›"}</span>Recap
         {insights.busy && <span className="h-1 w-1 rounded-full bg-signal-deep step-live-dot" aria-hidden />}
       </button>
-      <button type="button" disabled={insights.busy || !!insights.updatingTodo} onClick={() => void insights.refresh()} className={quietButton}>{insights.busy ? "Updating…" : "Refresh"}</button>
+      <button type="button" disabled={insights.busy || !!insights.updatingTodo || !!insights.updatingKnowledge || insights.data?.status === "disabled"} onClick={() => void insights.refresh()} className={`${quietButton} ${RECAP_ENABLED ? "" : "hidden"}`}>{insights.busy ? "Updating…" : "Refresh"}</button>
     </div>
     {expanded && <div className="mt-2 pl-4">
-      <p className="text-[13px] leading-[1.85] text-[#817162]">{insights.data?.recap?.text || (insights.busy ? "Looking back through your recent conversations…" : "Your recent conversation recap will appear here.")}</p>
-      {insights.error && <p role="alert" className="mt-2 text-[11px] text-[#A4654E]">{insights.error}</p>}
+      <p className="text-[13px] leading-[1.85] text-[#71717A]">{text}</p>
+      {insights.error && <p role="alert" className="mt-2 text-[11px] text-[#B91C1C]">{insights.error}</p>}
     </div>}
   </section>;
 }
 
-export function TopTodo({ insights, onStart, onShowAll, disabled }: {
-  insights: MiraInsightsState; onStart: (todo: MiraTodo) => void; onShowAll: () => void; disabled: boolean;
+export function KnowledgeNotice({ updates, onOpen, hidden = false }: {
+  updates: KnowledgeUpdate[]; onOpen: () => void; hidden?: boolean;
 }) {
-  const todo = insights.data?.topTodo;
-  if (!todo || todo.status !== "open") return null;
-  return <aside aria-label="Recommended TODO" className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-[#E6DED2] bg-[#F9F6F0] px-3.5 py-3">
-    <span className="text-[#AE8E66]" aria-hidden>✦</span>
-    <div className="min-w-0 flex-1"><p className="mb-1 text-[9px] font-medium uppercase tracking-[0.12em] text-[#A08A70]">{todo.kind === "revisit" ? "Recommended TODO · idea to revisit" : "Recommended TODO"}</p><p className="text-[12px] leading-5 text-[#64523F]">{todo.title}</p></div>
-    <button type="button" disabled={disabled} onClick={() => onStart(todo)} className="rounded-lg border border-[#DBCDBB] bg-[#FFFDFA] px-3 py-1.5 text-[11px] font-medium text-[#776045] hover:bg-[#F2EADF] disabled:opacity-40">Start in chat</button>
-    <button type="button" disabled={disabled} onClick={onShowAll} className={quietButton}>All TODOs</button>
+  if (hidden || !updates.length) return null;
+  const first = updates[0];
+  return <aside role="status" aria-label="Knowledge update available" className="mx-auto flex w-full max-w-[960px] flex-wrap items-center gap-x-4 gap-y-2 rounded-xl border border-[#E4E4E7] bg-[#FAFAFA] px-4 py-3">
+    <div className="min-w-0 flex-1">
+      <p className="text-[12px] font-medium text-[#3F3F46]">
+        {updates.length === 1 ? "This conversation conflicts with something in memory." : `${updates.length} memory conflicts need a decision.`}
+      </p>
+      <p className="mt-1 line-clamp-2 text-[11px] leading-5 text-[#71717A]">{first.issue}</p>
+    </div>
+    <button type="button" onClick={onOpen} className="rounded-lg border border-[#D4D4D8] bg-white px-3 py-1.5 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5]">Review in TODO</button>
   </aside>;
 }
 
-export function TodoPage({ insights, hasMemory, onStart, onImport, disabled }: {
-  insights: MiraInsightsState; hasMemory: boolean; onStart: (todo: MiraTodo) => void; onImport: () => void; disabled: boolean;
+function TodoPreview() {
+  const bone = "rounded bg-[#EDEDEE]";
+  return <div aria-label="TODO preview">
+    <section className="mt-8">
+      <div className="flex items-end justify-between gap-4">
+        <h3 className={sectionTitle}>Select what you want to do next</h3>
+        <span className="font-mono text-[10px] text-[#A1A1AA]">Preview</span>
+      </div>
+      <div className="mt-4 space-y-2" aria-hidden>
+        {[0, 1].map((item) => <div key={item} className="flex items-start gap-3 rounded-xl border border-paper-line bg-paper-card px-4 py-3.5">
+          <span className="mt-0.5 h-4 w-4 shrink-0 rounded-full border border-[#E4E4E7]" />
+          <div className="min-w-0 flex-1">
+            <div className={`${bone} h-3 w-1/3`} />
+            <div className={`${bone} mt-2 h-2 w-2/3`} />
+            <div className={`${bone} mt-2 h-2 w-1/2`} />
+          </div>
+          <span className="h-7 w-20 rounded-lg border border-[#E4E4E7]" />
+        </div>)}
+      </div>
+    </section>
+    <section className="mt-10">
+      <div className="flex items-end justify-between gap-4">
+        <h3 className={sectionTitle}>Knowledge Update</h3>
+        <span className="font-mono text-[10px] text-[#A1A1AA]">Preview</span>
+      </div>
+      <div className="mt-4 rounded-2xl border border-dashed border-[#E4E4E7] px-5 py-6" aria-hidden>
+        <div className={`${bone} h-3 w-2/3`} />
+        <div className={`${bone} mt-2 h-2 w-1/2`} />
+        <div className="mt-4 rounded-xl border border-[#E4E4E7] px-3 py-3">
+          <div className={`${bone} h-2 w-1/4`} />
+          <div className={`${bone} mt-2 h-2 w-1/3`} />
+        </div>
+      </div>
+    </section>
+  </div>;
+}
+
+export function TodoPage({ insights, hasMemory, onStart, onImport, disabled, onKnowledgeApplied }: {
+  insights: MiraInsightsState; hasMemory: boolean; onStart: (todo: MiraTodo) => void;
+  onImport: () => void; disabled: boolean; onKnowledgeApplied?: () => void | Promise<void>;
 }) {
-  const [showCompleted, setShowCompleted] = useState(false);
   const todos = insights.data?.todos ?? [];
   const open = todos.filter((todo) => todo.status === "open").sort((a, b) => a.rank - b.rank).slice(0, 5);
-  const archived = todos.filter((todo) => todo.status !== "open");
-  const locked = disabled || insights.busy || !!insights.updatingTodo;
+  const knowledge = (insights.data?.knowledgeUpdates ?? []).filter((item) => item.status === "pending");
+  const locked = disabled || insights.busy || !!insights.updatingTodo || !!insights.updatingKnowledge || insights.data?.status === "disabled";
   return <div className="h-full min-w-0 flex-1 overflow-y-auto bg-paper px-6 py-10 scroll-paper md:py-14">
-    <div className="mx-auto max-w-[780px]">
-      <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-[28px] font-semibold tracking-[-0.035em] text-[#332D27]">Recommended TODOs</h2>
-        {hasMemory && <button type="button" disabled={locked} onClick={() => void insights.refresh()} className="rounded-lg border border-paper-line bg-paper-card px-3 py-2 text-[12px] text-[#81705D] disabled:opacity-40">{insights.busy ? "Updating…" : "Refresh suggestions"}</button>}
+    <div className="mx-auto max-w-[820px]">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h2 className="text-[28px] font-semibold tracking-[-0.035em] text-[#27272A]">TODO</h2>
+          <p className="mt-1 text-[12px] leading-5 text-[#71717A]">Choose what comes next, or resolve a fact that changed.</p>
+        </div>
+        {hasMemory && TODO_LIVE && <button type="button" disabled={locked} onClick={() => void insights.refresh()} className="rounded-lg border border-paper-line bg-[#FFFFFF] px-3 py-2 text-[12px] text-[#52525B] disabled:opacity-40">{insights.busy ? "Updating…" : "Refresh"}</button>}
       </div>
-      {insights.error && <p role="alert" className="mt-5 rounded-xl border border-[#E6CEC2] bg-[#FCF5EE] px-4 py-3 text-[12px] text-[#9D6046]">{insights.error}</p>}
-      {!hasMemory ? <div className="mt-8 rounded-2xl border border-paper-line bg-paper-card p-8 text-center"><p className="text-[13px] text-[#8D7C6B]">Open a memory to discover useful next steps.</p><button type="button" onClick={onImport} className="mt-4 rounded-lg bg-[#44392F] px-4 py-2 text-[12px] text-white">Import chat history</button></div>
-        : <div className="mt-7 space-y-3">
-          {!open.length && <div role="status" className="rounded-2xl border border-dashed border-[#DBD1C4] px-6 py-10 text-center text-[13px] text-[#978674]">{insights.busy ? "Finding a few worthwhile next steps…" : "Nothing to follow up on right now. New conversations will bring fresh suggestions."}</div>}
-          {open.map((todo, index) => <article key={todo.id} className="rounded-2xl border border-paper-line bg-paper-card px-5 py-5 shadow-[0_2px_8px_rgba(50,35,20,0.02)]">
-            <div className="flex items-start gap-4"><span className="pt-0.5 font-mono text-[11px] text-[#BBA78F]">0{index + 1}</span><div className="min-w-0 flex-1">
-              {index === 0 && <span className="mb-2 inline-flex rounded-full bg-[#F2E8D8] px-2 py-0.5 text-[9px] font-medium uppercase tracking-wider text-[#9D7D51]">Top recommendation</span>}
-              <h3 className="text-[15px] font-medium leading-6 text-[#544433]">{todo.title}</h3>
-              {todo.kind === "revisit" && <p className="mt-1 text-[10px] text-[#AF987C]">An idea to revisit from past conversations</p>}
-              <p className="mt-2 text-[12px] leading-6 text-[#93806C]">{todo.reason}</p>
-              <div className="mt-4 flex flex-wrap items-center gap-2"><button type="button" disabled={locked} onClick={() => onStart(todo)} className="rounded-lg bg-[#514333] px-3 py-2 text-[11px] font-medium text-white hover:bg-[#6D5942] disabled:opacity-40">Start in chat <span aria-hidden>↗</span></button>
-                <button type="button" disabled={locked} onClick={() => void insights.updateTodo(todo, "done")} className={quietButton}>{insights.updatingTodo === todo.id ? "Saving…" : "Mark done"}</button>
-                <button type="button" disabled={locked} onClick={() => void insights.updateTodo(todo, "dismissed")} className={quietButton}>Dismiss</button>
-              </div>
-            </div></div>
-          </article>)}
-        </div>}
-      {!!archived.length && <div className="mt-7"><button type="button" aria-expanded={showCompleted} onClick={() => setShowCompleted(!showCompleted)} className={quietButton}>{showCompleted ? "Hide" : "Show"} completed & dismissed ({archived.length})</button>
-        {showCompleted && <div className="mt-2 space-y-2">{archived.map((todo) => <div key={todo.id} className="flex items-center justify-between gap-3 rounded-xl border border-paper-line px-4 py-3"><div><p className="text-[12px] text-[#9E8E7A]">{todo.title}</p><p className="mt-1 text-[9px] uppercase tracking-wider text-[#B9A78F]">{todo.status}</p></div><button type="button" disabled={locked || open.length >= 5} onClick={() => void insights.updateTodo(todo, "open")} className={quietButton}>Restore</button></div>)}</div>}
-      </div>}
+      {TODO_LIVE && insights.error && <p role="alert" className="mt-5 rounded-xl border border-[#FECACA] bg-[#FEF2F2] px-4 py-3 text-[12px] text-[#B91C1C]">{insights.error}</p>}
+      {!hasMemory ? <div className="mt-8 rounded-2xl border border-paper-line bg-paper-card p-8 text-center"><p className="text-[13px] text-[#71717A]">Open a memory to discover useful next steps.</p><button type="button" onClick={onImport} className="mt-4 rounded-lg bg-[#18181B] px-4 py-2 text-[12px] text-white">Import chat history</button></div>
+        : !TODO_LIVE ? <TodoPreview />
+        : insights.data?.status === "disabled" ? <div role="status" className="mt-7 rounded-2xl border border-dashed border-[#E4E4E7] px-6 py-10 text-center text-[13px] text-[#71717A]">TODO generation is temporarily disabled while testing.</div>
+        : <>
+          <section aria-labelledby="next-actions-title" className="mt-8">
+            <div className="flex items-end justify-between gap-4">
+              <div><h3 id="next-actions-title" className={sectionTitle}>Select what you want to do next</h3></div>
+              <span className="shrink-0 font-mono text-[10px] text-[#A1A1AA]">{open.length} open</span>
+            </div>
+            <div className="mt-4 space-y-2">
+              {!open.length && <div role="status" className="rounded-2xl border border-dashed border-[#E4E4E7] px-6 py-8 text-center text-[13px] text-[#71717A]">{insights.busy ? "Finding a few worthwhile next steps…" : "No suggestions right now. New conversations will bring fresh options."}</div>}
+              {open.map((todo, index) => <article key={todo.id} className="group flex items-start gap-3 rounded-xl border border-paper-line bg-paper-card px-4 py-3.5">
+                <span aria-hidden className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${index === 0 ? "border-[#18181B]" : "border-[#D4D4D8]"}`}>
+                  {index === 0 && <span className="h-1.5 w-1.5 rounded-full bg-[#18181B]" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h4 className="text-[13px] font-medium leading-5 text-[#3F3F46]">{todo.title}</h4>
+                    {index === 0 && <span className="rounded-full bg-[#F4F4F5] px-2 py-0.5 text-[9px] font-medium text-[#52525B]">Top suggestion</span>}
+                    {todo.kind === "revisit" && <span className="text-[10px] text-[#A1A1AA]">from an earlier conversation</span>}
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[12px] leading-5 text-[#71717A]">{todo.reason}</p>
+                  <p className="mt-1.5 line-clamp-1 font-mono text-[10px] text-[#A1A1AA]">{todo.prompt}</p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button type="button" disabled={locked} onClick={() => onStart(todo)} className="rounded-lg border border-[#D4D4D8] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5] disabled:opacity-40">Use in chat</button>
+                  <button type="button" aria-label={`Mark ${todo.title} done`} title="Mark done" disabled={locked} onClick={() => void insights.updateTodo(todo, "done")} className={quietButton}>{insights.updatingTodo === todo.id ? "…" : "Done"}</button>
+                  <button type="button" aria-label={`Dismiss ${todo.title}`} title="Dismiss" disabled={locked} onClick={() => void insights.updateTodo(todo, "dismissed")} className={quietButton}>×</button>
+                </div>
+              </article>)}
+            </div>
+          </section>
+
+          <section aria-labelledby="knowledge-update-title" className="mt-10">
+            <div className="flex items-end justify-between gap-4">
+              <div><h3 id="knowledge-update-title" className={sectionTitle}>Knowledge Update</h3></div>
+              <span className="shrink-0 font-mono text-[10px] text-[#A1A1AA]">{knowledge.length} pending</span>
+            </div>
+            <div className="mt-4 space-y-3">
+              {!knowledge.length && <div role="status" className="rounded-2xl border border-dashed border-[#E4E4E7] px-6 py-8 text-center text-[13px] text-[#71717A]">{insights.busy ? "Checking the latest answer against memory…" : "No conflicts found in recent conversations."}</div>}
+              {knowledge.map((item) => <KnowledgeUpdateCard key={item.id} update={item} insights={insights} locked={locked} onApplied={onKnowledgeApplied} />)}
+            </div>
+          </section>
+        </>}
     </div>
   </div>;
+}
+
+function KnowledgeUpdateCard({ update, insights, locked, onApplied }: {
+  update: KnowledgeUpdate; insights: MiraInsightsState; locked: boolean; onApplied?: () => void | Promise<void>;
+}) {
+  const [choice, setChoice] = useState("");
+  const [customMode, setCustomMode] = useState(false);
+  const [custom, setCustom] = useState({ subject: update.current.subject, predicate: update.current.predicate, object: update.current.object });
+  const updating = insights.updatingKnowledge === update.id;
+  const busy = locked || updating;
+  const customValid = custom.subject.trim() && custom.predicate.trim() && custom.object.trim();
+  const canApply = customMode ? !!customValid : !!choice;
+
+  async function apply() {
+    if (!canApply) return;
+    if (customMode) await insights.resolveKnowledge(update, "applied", undefined, {
+      subject: custom.subject.trim(), predicate: custom.predicate.trim(), object: custom.object.trim(),
+    });
+    else await insights.resolveKnowledge(update, "applied", choice);
+    await onApplied?.();
+  }
+
+  function choose(option: KnowledgeOption) {
+    setChoice(option.id); setCustomMode(false);
+  }
+
+  function editCustom(field: "subject" | "predicate" | "object", value: string) {
+    setCustom({ ...custom, [field]: value }); setCustomMode(true); setChoice("");
+  }
+
+  return <article className="rounded-2xl border border-paper-line bg-paper-card px-5 py-5">
+    <p className="text-[13px] font-medium leading-6 text-[#3F3F46]">{update.issue}</p>
+    <p className="mt-1.5 text-[12px] leading-5 text-[#71717A]">You said: “{update.claim}”</p>
+    {update.source?.text && <p className="mt-2 max-h-[72px] overflow-hidden rounded-lg bg-[#F4F4F5] px-3 py-2 text-[11px] leading-5 text-[#71717A]">{update.source.text}</p>}
+    <div className="mt-3 rounded-lg border border-[#E4E4E7] px-3 py-2">
+      <p className="text-[9px] font-medium tracking-[0.08em] text-[#A1A1AA]">CURRENT MEMORY</p>
+      <p className="mt-1 font-mono text-[11px] text-[#52525B]">{tripleText(update.current)}</p>
+    </div>
+    <div className="mt-4 space-y-2">
+      {update.options.map((option) => <button key={option.id} type="button" disabled={busy} onClick={() => choose(option)} aria-pressed={choice === option.id}
+        className={`flex w-full items-start gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${choice === option.id ? "border-[#18181B] bg-[#FAFAFA]" : "border-[#E4E4E7] hover:bg-[#FAFAFA]"} disabled:opacity-50`}>
+        <span aria-hidden className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${choice === option.id ? "border-[#18181B]" : "border-[#D4D4D8]"}`}>
+          {choice === option.id && <span className="h-1.5 w-1.5 rounded-full bg-[#18181B]" />}
+        </span>
+        <span className="min-w-0"><span className="block text-[12px] font-medium text-[#3F3F46]">{option.label}</span><span className="mt-1 block font-mono text-[10px] text-[#71717A]">{tripleText(option)}</span></span>
+      </button>)}
+      <div className={`rounded-xl border px-3 py-2.5 ${customMode ? "border-[#18181B] bg-[#FAFAFA]" : "border-[#E4E4E7]"}`}>
+        <div className="flex items-center gap-2">
+          <span aria-hidden className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${customMode ? "border-[#18181B]" : "border-[#D4D4D8]"}`}>
+            {customMode && <span className="h-1.5 w-1.5 rounded-full bg-[#18181B]" />}
+          </span>
+          <span className="text-[12px] font-medium text-[#3F3F46]">Write my own correction</span>
+        </div>
+        <div className="mt-2 grid grid-cols-1 gap-2 pl-6 sm:grid-cols-3">
+          {(["subject", "predicate", "object"] as const).map((field) => <label key={field} className="block">
+            <span className="mb-1 block text-[9px] text-[#A1A1AA]">{field}</span>
+            <input value={custom[field]} disabled={busy} onChange={(event) => editCustom(field, event.target.value)}
+              className="h-9 w-full rounded-lg border border-[#E4E4E7] bg-white px-2.5 text-[12px] text-[#27272A] focus:outline-none focus:ring-2 focus:ring-signal/50 disabled:opacity-50" />
+          </label>)}
+        </div>
+      </div>
+    </div>
+    <div className="mt-4 flex flex-wrap items-center gap-2">
+      <button type="button" disabled={busy || !canApply} onClick={() => void apply()} className="rounded-lg bg-[#18181B] px-3 py-2 text-[11px] font-medium text-white hover:bg-[#3F3F46] disabled:opacity-40">{updating ? "Applying…" : "Apply to memory"}</button>
+      <button type="button" disabled={busy} onClick={() => void insights.resolveKnowledge(update, "dismissed")} className={quietButton}>Keep current memory</button>
+      <span className="ml-auto text-[10px] text-[#A1A1AA]">{update.source?.date}</span>
+    </div>
+  </article>;
 }

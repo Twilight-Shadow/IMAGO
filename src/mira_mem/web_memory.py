@@ -21,6 +21,8 @@ import uuid
 import zipfile
 from PIL import Image
 
+from . import sessions as chat_sessions
+
 GRAPH_KINDS = ("entity", "relation", "fact", "episode", "image", "alignment", "decision")
 SCHEMA = """
 CREATE TABLE records(kind TEXT, id TEXT, data TEXT NOT NULL,
@@ -318,6 +320,18 @@ class Repository:
         info.update(values, updated_at=stamp())
         dump(path, info)
 
+    def sessions(self, identifier):
+        return {"sessions": chat_sessions.list_sessions(self.directory(identifier))}
+
+    def create_session(self, identifier):
+        return {"session": chat_sessions.create_session(self.directory(identifier))}
+
+    def session_history(self, identifier, session_id):
+        return chat_sessions.history(self.directory(identifier), session_id)
+
+    def title_session(self, identifier, session_id):
+        return {"session": chat_sessions.title_session(self.root, self.directory(identifier), session_id)}
+
     def list(self):
         results = []
         for manifest in self.home.glob("*/console.json"):
@@ -517,7 +531,8 @@ class Repository:
                 raise ValueError("Record no longer exists")
             target = touch(target_kind, graph[target_kind][key])
             allowed = {"entity": {"name", "aliases"}, "episode": {"description", "type", "members", "bindings"},
-                       "fact": {"subject_id", "object_id", "predicate", "valid_time", "observed_dates"},
+                       "fact": {"subject_id", "object_id", "subject_name", "object_name", "predicate",
+                                "valid_time", "observed_dates"},
                        "image": {"caption"}, "crop": {"crop_id", "labels", "parent_id"}}[kind]
             if not patch or not set(patch) <= allowed:
                 raise ValueError("Unsupported edit fields")
@@ -574,6 +589,22 @@ class Repository:
                         item["observed_date"] = date
                         if "date_precision" in item:
                             item["date_precision"] = {4: "year", 7: "month", 10: "day"}[len(date)]
+                from .util import normalize, stable_id
+                for field, name_field in (("subject_id", "subject_name"), ("object_id", "object_name")):
+                    if name_field in patch:
+                        name = text(patch[name_field], "Entity name", 500)
+                        canonical = normalize(name)
+                        entity = next((row for row in graph["entity"].values()
+                                       if canonical in {normalize(row["name"])} |
+                                       {normalize(alias) for alias in row.get("aliases", [])}), None)
+                        if entity is None:
+                            entity_id = stable_id("entity", canonical, "manual", key, current)
+                            entity = {"id": entity_id, "name": name, "aliases": [],
+                                      "source_turn_ids": [], "source_cache_ids": []}
+                            graph["entity"][entity_id] = entity
+                            touch("entity", entity)
+                            texts[("entity", entity_id)] = name
+                        target[field] = entity["id"]
                 for field in ("subject_id", "object_id"):
                     if field in patch:
                         if patch[field] not in graph["entity"]:
@@ -681,7 +712,7 @@ class Repository:
                 dump(path, job)
         return job
 
-    def start_job(self, identifier, action, question=None, day=None, images=()):
+    def start_job(self, identifier, action, question=None, day=None, images=(), session_id=None):
         if action not in ("replay", "ask"):
             raise ValueError("Unsupported job")
         directory = self.directory(identifier)
@@ -695,6 +726,9 @@ class Repository:
             raise ValueError("Attach at most 8 images")
         if action == "ask":
             dt.date.fromisoformat(day)
+            if session_id is not None:
+                chat_sessions.get_session(directory, session_id)
+                chat_sessions.touch_session(directory, session_id, question)
         # Only the job bookkeeping is locked here: the service takes each memory's writer lock itself and
         # shares it with its background commits, so a question never waits for a memory update.
         with self.lock(self.home):
@@ -707,6 +741,8 @@ class Repository:
             job = {"id": uuid.uuid4().hex, "memory_id": identifier, "action": action, "status": "queued",
                    "phase": "Starting", "completed": 0, "total": read_json(directory / "console.json").get("total_turns", 0) if action == "replay" else 0,
                    "started_at": stamp(), "question": question, "date": day, "images": []}
+            if session_id is not None:
+                job["session_id"] = session_id
             # Chat images become part of the memory directory, like replayed history images.
             for upload in images:
                 source = Path(upload["path"]).resolve()
@@ -777,6 +813,14 @@ def main():
                     raise ValueError("Select the prepared Baking demo ZIP")
             from .demo import open_demo
             result = open_demo(root) if op == "demo-open" else demo_memories(root)
+        elif op == "sessions":
+            result = repo.sessions(identifier)
+        elif op == "session-history":
+            result = repo.session_history(identifier, request.get("session_id"))
+        elif op == "session-create":
+            result = repo.create_session(identifier)
+        elif op == "session-title":
+            result = repo.title_session(identifier, request.get("session_id"))
         elif op == "insights":
             from .insights import read_insights
             result = read_insights(repo, identifier)
@@ -786,6 +830,11 @@ def main():
         elif op == "todo-update":
             from .insights import update_todo
             result = update_todo(repo, identifier, request.get("todo_id"), request.get("status"))
+        elif op == "knowledge-update":
+            from .insights import resolve_knowledge_update
+            result = resolve_knowledge_update(repo, identifier, request.get("update_id"),
+                                              request.get("resolution"), request.get("option_id"),
+                                              request.get("custom"))
         elif op in ("import-memory", "import-history"):
             path = Path(request["path"]).resolve()
             if not path.is_relative_to(repo.home / "incoming"):
@@ -803,6 +852,16 @@ def main():
             result = repo.asset(identifier, request["image_id"], request.get("crop_id"))
         elif op == "job":
             result = repo.job(identifier)
+        elif op == "search":
+            from .search import search_memory
+            image_path = request.get("image_path")
+            if image_path:
+                source = Path(image_path).resolve()
+                if not source.is_relative_to(repo.home / "incoming") or not source.is_file():
+                    raise ValueError("Invalid search image")
+                image_path = str(source)
+            result = search_memory(repo, identifier, request.get("mode"), request.get("query") or request.get("q"),
+                                   request.get("scope") or "both", image_path)
         elif op == "service":
             from mira_mem.web_prepare import readiness
             result = readiness(repo, identifier, repo.service())
@@ -813,7 +872,7 @@ def main():
             for upload in images:
                 if not Path(upload["path"]).resolve().is_relative_to(repo.home / "incoming"):
                     raise ValueError("Invalid upload location")
-            result = repo.start_job(identifier, op, request.get("question"), request.get("date"), images)
+            result = repo.start_job(identifier, op, request.get("question"), request.get("date"), images, request.get("session_id"))
         else:
             raise ValueError("Unsupported memory operation")
         print(encode({"ok": True, "data": result}))

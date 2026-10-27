@@ -20,6 +20,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from .web_memory import Repository, dump, read_json, stamp
+from .sessions import backend_session_id
 
 
 def turn_view(snippet, graph):
@@ -296,7 +297,7 @@ def ask(job, session, updater, identifier, progress):
     tid = "chat_" + uuid.uuid4().hex
     speakers = previous[-1].get("speakers") if previous else None
     current = {"id": tid, "key": scenario + "::" + tid, "scenario": scenario,
-               "session_id": "console_chat", "date": dt.date.fromisoformat(job["date"]).isoformat(),
+               "session_id": backend_session_id(job.get("session_id")), "date": dt.date.fromisoformat(job["date"]).isoformat(),
                "date_precision": "day", "ordinal": max((t["ordinal"] for t in previous), default=-1) + 1,
                "user": job["question"], "source_file": None,
                "user_images": [{"id": image["id"], "key": scenario + "::" + image["id"], "path": image["path"],
@@ -411,9 +412,14 @@ def serve(root, home):
                 sessions[identifier] = Session(repo, identifier, models, echo=True)
     while True:
         from .web_prepare import prepare_pending
+        from .search import process_search_requests
         for identifier in [key for key in sessions if not (repo.home / key).exists()]:
             sessions.pop(identifier).close()   # replaced by a newer demo import
         prepare_pending(repo, open_for_chat)
+        try:
+            process_search_requests(repo, models)
+        except Exception as error:
+            print(f"search request failed outside its handler: {error}", flush=True)
         for job in queued(repo):
             try:
                 run(repo, job, models, sessions, updater, locks)

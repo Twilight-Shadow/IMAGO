@@ -15,7 +15,7 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
     <div className="space-y-2 text-[12px] leading-[1.65]">{turn.messages.map((message) => {
       const user = message.role === 'user';
       return <div key={message.role} className="flex items-start gap-2">
-        <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-semibold ${user ? 'bg-[#DADCD5] text-[#606A68]' : 'bg-[#E7DFCE] text-[#8F764E]'}`} title={message.speaker}>{message.speaker.slice(0, 1).toUpperCase()}</span>
+        <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-semibold ${user ? 'bg-[#E4E4E7] text-[#606A68]' : 'bg-[#E4E4E7] text-[#52525B]'}`} title={message.speaker}>{message.speaker.slice(0, 1).toUpperCase()}</span>
         <p className={`min-w-0 whitespace-pre-line break-words ${user ? 'text-[#344352]' : 'text-[#747D80]'}`}>{message.text}</p>
       </div>;
     })}</div>
@@ -23,11 +23,11 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
       const showImage = !!memoryId && image.stored && shown.has(image.id);
       const src = showImage ? memoryAsset(memoryId!, image.id) : '';
       return <figure key={image.id} data-evidence-image={image.id} className="space-y-1.5">
-        {showImage && <button type="button" aria-label="Open conversation image" onClick={() => onImage({ src, caption: image.caption || "Conversation image" })} className="block w-full overflow-hidden rounded-lg border border-[#D9D5CB] bg-[#E9E5DD] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D0CECB]">
+        {showImage && <button type="button" aria-label="Open conversation image" onClick={() => onImage({ src, caption: image.caption || "Conversation image" })} className="block w-full overflow-hidden rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A1A1AA]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={src} alt={image.caption || "Conversation image"} loading="lazy" className="h-44 w-full object-contain" />
         </button>}
-        <figcaption className="text-[10px] leading-relaxed text-[#74766E]"><span className="mr-1 font-medium text-[#91764C]">Image</span>{image.caption ? ` · ${image.caption}` : ''}</figcaption>
+        <figcaption className="text-[10px] leading-relaxed text-[#71717A]"><span className="mr-1 font-medium text-[#71717A]">Image</span>{image.caption ? ` · ${image.caption}` : ''}</figcaption>
       </figure>;
     })}</div>}
   </>;
@@ -36,18 +36,18 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
 function ConversationNote({ note, evidence, memoryId, highlighted, onHover, onImage }: { note: FactualNote; evidence: RetrievalEvidence; memoryId: string | null } & NoteEvents) {
   const first = note.turns[0], last = note.turns[note.turns.length - 1];
   const shown = new Set([...evidence.factual.retrieved_images, ...evidence.factual.images.map((hit) => hit.image_id)]);
-  return <article id={`ev-${note.id}`} data-evidence-note={note.id} data-used-in-answer={note.used} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`overflow-hidden rounded-xl border bg-[#F5F2EB] text-[#293444] shadow-sm ${highlighted ? 'border-[#C57D52] ring-2 ring-[#C57D52]/20' : 'border-[#D5D3CD]'}`}>
-    <header className="border-b border-[#DCDAD3] px-4 pb-3 pt-4">
+  return <article id={`ev-${note.id}`} data-evidence-note={note.id} data-used-in-answer={note.used} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`overflow-hidden rounded-xl border bg-white text-[#293444] shadow-sm ${highlighted ? 'border-[#71717A] ring-2 ring-[#71717A]/20' : 'border-[#E4E4E7]'}`}>
+    <header className="border-b border-[#E5E7EB] px-4 pb-3 pt-4">
       <div className="mb-2 flex items-center justify-between gap-2 text-[10px]"><span className="rounded bg-[#DCE8ED] px-2 py-0.5 font-mono font-semibold text-[#476477]">{note.id} · Conversation</span></div>
       <p className="mt-2 text-[10px] text-[#747D83]"><time dateTime={first.date}>{noteDate(first.date)}</time>{last.date !== first.date ? ` – ${noteDate(last.date)}` : ''}</p>
     </header>
     <div className="px-4 py-1">{note.turns.map((turn) => {
       const direct = !!(turn.factRanks.length || turn.imageRanks.length || turn.reasons?.some((r) => r.kind !== 'neighbor'));
-      return <section key={turn.id} data-provenance-turn={turn.id} className="border-b border-[#DEDDD6] py-3 last:border-0">
+      return <section key={turn.id} data-provenance-turn={turn.id} className="border-b border-[#E5E7EB] py-3 last:border-0">
         <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[9px]"><span className={`mr-auto font-mono ${direct ? 'text-[#4C6576]' : 'text-[#797F78]'}`}>{turn.date.slice(0, 10)}</span>
           {turn.factRanks.map((rank) => <span key={`f${rank}`} title={evidence.factual.facts[rank - 1]?.text} className="rounded bg-[#DEE9EF] px-1.5 py-0.5 text-[#49697E]">Fact #{rank}</span>)}
-          {turn.imageRanks.map((rank) => <span key={`i${rank}`} className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Image #{rank}</span>)}
-          {!turn.factRanks.length && !turn.imageRanks.length && turn.reasons?.some((r) => r.kind === 'image_alignment' || r.kind === 'image') && <span className="rounded bg-[#EEE0CA] px-1.5 py-0.5 text-[#8C6938]">Linked image</span>}
+          {turn.imageRanks.map((rank) => <span key={`i${rank}`} className="rounded bg-[#E4E4E7] px-1.5 py-0.5 text-[#52525B]">Image #{rank}</span>)}
+          {!turn.factRanks.length && !turn.imageRanks.length && turn.reasons?.some((r) => r.kind === 'image_alignment' || r.kind === 'image') && <span className="rounded bg-[#E4E4E7] px-1.5 py-0.5 text-[#52525B]">Linked image</span>}
           {!direct && <span className="text-[#7E837A]">Context</span>}
         </div>
         <TurnBody turn={turn} memoryId={memoryId} shown={shown} onImage={onImage} />
@@ -147,7 +147,7 @@ function CommunityGraph({ note, edges, crops, memoryId, onImage }: { note: Commu
 
 function BackgroundNote({ note, evidence, memoryId, highlighted, onHover, onImage }: { note: CommunityNote; evidence: RetrievalEvidence; memoryId: string | null } & NoteEvents) {
   const bg = evidence.background!;
-  return <article id={`ev-${note.id}`} data-community-note={note.id} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`rounded-xl ${highlighted ? 'ring-2 ring-[#E8A33D]/50' : ''}`}>
+  return <article id={`ev-${note.id}`} data-community-note={note.id} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`rounded-xl ${highlighted ? 'ring-2 ring-[#71717A]/50' : ''}`}>
     <CommunityGraph key={note.entities.map((e) => e.id).join('|')} note={note} edges={bg.edges ?? []} crops={bg.crops ?? {}} memoryId={memoryId} onImage={onImage} />
     {bg.edges?.some((edge) => edge.kind === "association") && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-[#66717B]" aria-label="Community graph legend">
       <span>● Entity</span><span>◇ Episode</span><span>□ Segment</span>
@@ -157,7 +157,7 @@ function BackgroundNote({ note, evidence, memoryId, highlighted, onHover, onImag
 }
 
 function Empty({ children }: { children: React.ReactNode }) {
-  return <p className="rounded-xl border border-ink-line bg-[#EFF0F1] p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
+  return <p className="rounded-xl border border-ink-line bg-white p-4 text-[12px] leading-relaxed text-mist">{children}</p>;
 }
 
 export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, hoveredEvidence, onHoverEvidence, answering = false }: {
@@ -168,7 +168,7 @@ export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, ho
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const notes = buildNotes(evidence);
-  const tabs = <div className="flex gap-1 rounded-lg bg-[#EAEBEC] p-1">{(['factual', 'background'] as EvidenceKind[]).map((kind) => <button type="button" key={kind} aria-pressed={activeKind === kind} onClick={() => onSelectKind(kind)} className={`flex-1 rounded-md px-3 py-2 text-[12px] ${activeKind === kind ? 'bg-[#DADBDE] text-[#1F2023]' : 'text-[#60656C] hover:text-[#0D0D0D]'}`}>{kind === 'factual' ? 'Factual' : 'Background'}<span className="ml-2 text-[10px] opacity-60">{kind === 'factual' ? notes.factual.length : notes.background.length}</span></button>)}</div>;
+  const tabs = <div className="flex gap-1 rounded-lg bg-white p-1">{(['factual', 'background'] as EvidenceKind[]).map((kind) => <button type="button" key={kind} aria-pressed={activeKind === kind} onClick={() => onSelectKind(kind)} className={`flex-1 rounded-md px-3 py-2 text-[12px] ${activeKind === kind ? 'bg-[#F4F4F5] text-[#1F2023]' : 'text-[#60656C] hover:text-[#0D0D0D]'}`}>{kind === 'factual' ? 'Factual' : 'Background'}<span className="ml-2 text-[10px] opacity-60">{kind === 'factual' ? notes.factual.length : notes.background.length}</span></button>)}</div>;
   let body: React.ReactNode;
   if (!evidence) body = <Empty>{answering ? "The evidence appears with the answer." : "Ask a question to see its evidence."}</Empty>;
   else if (activeKind === 'factual') {

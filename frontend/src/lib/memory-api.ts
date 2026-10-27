@@ -4,6 +4,7 @@ export type MemoryJob = {
   id: string; memory_id: string; action: "replay" | "ask"; status: "queued" | "running" | "completed" | "failed";
   phase: string; completed: number; total: number; error?: string; revision?: number;
   question?: string; date?: string; stage?: "retrieval" | "answer" | "update";
+  session_id?: string;
   images?: { id: string; name: string }[];
   result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number };
     /** Remembered images the answer names by ID, in order of first mention */
@@ -28,6 +29,28 @@ export type MemorySnapshot = {
   turns: { id: string; date: string; session_id: string; summary: string }[];
 };
 export type RecordSelection = { kind: "entity" | "episode" | "fact" | "image" | "crop"; id: string; cropId?: string };
+export type ChatSession = {
+  id: string; title: string; title_status: "pending" | "ready" | "fallback";
+  created_at: string; updated_at: string;
+};
+export type SessionHistory = {
+  session: ChatSession;
+  messages: {
+    turn_id: string; id: string; role: "user" | "agent"; text: string; date: string;
+    images: { id: string; role: string }[];
+  }[];
+};
+export type SearchMode = "episodes" | "entities" | "facts" | "images";
+export type ImageSearchScope = "regions" | "images" | "both";
+export type MemorySearchResult = {
+  kind: "episode" | "entity" | "fact" | "image" | "region";
+  id: string; title: string; subtitle?: string; score?: number;
+  image_id?: string; crop_id?: string | null; turn_id?: string; date?: string; labels?: string[];
+};
+export type MemorySearchResponse = {
+  mode: SearchMode; query: string; scope: ImageSearchScope | null;
+  total: number; results: MemorySearchResult[];
+};
 
 export async function memoryGet<T>(op: string, params: Record<string, string> = {}, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`/api/memory?${new URLSearchParams({ op, ...params })}`, { cache: "no-store", signal });

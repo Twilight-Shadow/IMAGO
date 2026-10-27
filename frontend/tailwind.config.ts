@@ -6,23 +6,23 @@ const config: Config = {
     extend: {
       colors: {
         ink: {
-          950: "#F3EFE8",
-          900: "#FFFEFB",
-          800: "#EBE5DB",
-          700: "#E3DACD",
-          600: "#DBD0C1",
-          line: "#E7E0D6",
+          950: "#F3F4F6",
+          900: "#FFFFFF",
+          800: "#F4F4F5",
+          700: "#E4E4E7",
+          600: "#D4D4D8",
+          line: "#E5E7EB",
         },
         paper: {
-          DEFAULT: "#FAF8F4",
-          card: "#FFFEFB",
-          line: "#E7E0D6",
+          DEFAULT: "#FFFFFF",
+          card: "#FFFFFF",
+          line: "#E5E7EB",
         },
         signal: {
-          DEFAULT: "#B89A73",
-          deep: "#94704D",
+          DEFAULT: "#71717A",
+          deep: "#52525B",
         },
-        mist: "#8B7B69",
+        mist: "#71717A",
         ok: "#8BA27B",
       },
       fontFamily: {

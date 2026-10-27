@@ -18,12 +18,15 @@ class Settings:
     fact_k: int = 5
     visual_k: int = 5
     match_k: int = 5
+    match_tau: float = 0.2
     # Legacy settings accepted for existing stores; native exact HSGM ignores both.
     match_candidates: int | None = None
     match_node_budget: int | None = None
     ppr_alpha: float = 0.15
     ppr_tau: float = 0.10
     ppr_beta: float = 0.10
+    # Retrieval-time switch: provenance edges in the fact PPR graph.
+    ppr_prov_weight: float = 0.5
     # Answer planner routes context/both with ECHO background. Construction never runs ECHO, so this
     # retrieval-time switch is not part of a memory's construction settings.
     echo_enabled: bool = False
@@ -39,7 +42,8 @@ class Settings:
         return asdict(self)
 
     def construction(self):
-        return {k: v for k, v in asdict(self).items() if k != "echo_enabled"}
+        retrieval = {"echo_enabled", "match_tau", "ppr_prov_weight"}
+        return {k: v for k, v in asdict(self).items() if k not in retrieval}
 
 
 def idle_gpu(min_free_mib: int = 12000) -> int:

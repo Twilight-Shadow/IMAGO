@@ -8,12 +8,31 @@ export type MiraTodo = {
   id: string; title: string; reason: string; prompt: string; status: "open" | "done" | "dismissed";
   rank: number; updatedAt: string;
 };
+export type KnowledgeTriple = {
+  subject: string; predicate: string; object: string;
+  valid_time?: { date?: string; start?: string; end?: string };
+};
+export type KnowledgeOption = KnowledgeTriple & { id: string; label: string };
+export type KnowledgeUpdate = {
+  id: string; fact_id: string; turn_id: string; user_turn_id?: string; session_id?: string;
+  claim: string; issue: string;
+  source?: { turn_id?: string; date?: string; text?: string };
+  current: KnowledgeTriple; options: KnowledgeOption[];
+  status: "pending" | "applied" | "dismissed";
+  createdAt: string; updatedAt: string;
+  resolution?: { choice: string; triple?: KnowledgeTriple; at?: string };
+};
 export type MiraInsights = {
   recap: { text: string; updatedAt: string } | null;
   todos: MiraTodo[]; topTodo: MiraTodo | null;
+  knowledgeUpdates: KnowledgeUpdate[]; knowledgeArchive: KnowledgeUpdate[];
   context: { sourceCount: number; latestDate: string; sessionId: string; historical: boolean };
-  updatedAt: string; stale: boolean; status: "empty" | "ready" | "refreshing" | "error"; error?: string;
+  updatedAt: string; stale: boolean; status: "empty" | "ready" | "refreshing" | "error" | "disabled"; error?: string;
 };
+
+// Recap generation stays off while testing; TODO suggestions and knowledge checks are live.
+export const RECAP_ENABLED = false;
+export const DISABLED_RECAP = "Recap generation is temporarily disabled while testing.";
 
 /** Insights are cached by recent conversation context, separate from retrieval and answering. */
 export function useMiraInsights(memoryId: string | null, refreshKey: string | number) {
@@ -21,6 +40,7 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [updatingTodo, setUpdatingTodo] = useState<string | null>(null);
+  const [updatingKnowledge, setUpdatingKnowledge] = useState<string | null>(null);
   const generation = useRef(0);
   const currentId = useRef(memoryId);
   const controller = useRef<AbortController | null>(null);
@@ -76,34 +96,70 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
   useEffect(() => {
     ++lifecycle.current;
     currentId.current = memoryId;
-    if (previousId.current !== memoryId) { setData(null); setError(""); setUpdatingTodo(null); pendingReload.current = false; }
+    if (previousId.current !== memoryId) {
+      setData(null); setError(""); setUpdatingTodo(null); setUpdatingKnowledge(null); pendingReload.current = false;
+    }
     previousId.current = memoryId;
     if (memoryId) void load();
     else setBusy(false);
     return cancelCurrent;
   }, [memoryId, refreshKey, load, cancelCurrent]);
 
-  const updateTodo = useCallback(async (todo: MiraTodo, status: MiraTodo["status"]) => {
-    if (!memoryId || mutation.current?.memoryId === memoryId) return;
+  const beginMutation = useCallback(() => {
+    if (!memoryId || mutation.current?.memoryId === memoryId) return null;
     const token = ++generation.current;
     const life = lifecycle.current;
     mutation.current = { memoryId, token };
-    controller.current?.abort(); // A read issued before this write must not restore an older TODO state.
-    setBusy(false); setUpdatingTodo(todo.id); setError("");
-    const active = () => currentId.current === memoryId && lifecycle.current === life;
+    controller.current?.abort(); // A read issued before this write must not restore an older state.
+    setBusy(false); setError("");
+    return { memoryId, token, life };
+  }, [memoryId]);
+
+  const finishMutation = useCallback((token: number) => {
+    if (mutation.current?.token === token) mutation.current = null;
+    if (currentId.current === memoryId) {
+      setUpdatingTodo(null); setUpdatingKnowledge(null);
+      if (pendingReload.current) { pendingReload.current = false; void load(); }
+    }
+  }, [memoryId, load]);
+
+  const updateTodo = useCallback(async (todo: MiraTodo, status: MiraTodo["status"]) => {
+    if (!memoryId || mutation.current?.memoryId === memoryId) return;
+    const token = beginMutation();
+    if (!token) return;
+    const active = () => currentId.current === memoryId && lifecycle.current === token.life;
+    setUpdatingTodo(todo.id);
     try {
       const next = await memoryPost<MiraInsights>({ op: "todo-update", memory_id: memoryId, todo_id: todo.id, status });
       if (active()) { setData(next); if (next.stale && next.status !== "error") pendingReload.current = true; }
     } catch (e) { if (active()) setError(e instanceof Error ? e.message : "The TODO could not be updated."); }
-    finally {
-      if (mutation.current?.token === token) mutation.current = null;
-      if (currentId.current === memoryId) {
-        setUpdatingTodo(null);
-        if (pendingReload.current) { pendingReload.current = false; void load(); }
-      }
-    }
-  }, [memoryId, load]);
+    finally { finishMutation(token.token); }
+  }, [memoryId, beginMutation, finishMutation]);
 
-  return { data, busy, error, updatingTodo, refresh: () => load(true), updateTodo };
+  const resolveKnowledge = useCallback(async (
+    update: KnowledgeUpdate,
+    resolution: "applied" | "dismissed",
+    optionId?: string,
+    custom?: { subject: string; predicate: string; object: string },
+  ) => {
+    if (!memoryId || mutation.current?.memoryId === memoryId) return;
+    const token = beginMutation();
+    if (!token) return;
+    const active = () => currentId.current === memoryId && lifecycle.current === token.life;
+    setUpdatingKnowledge(update.id);
+    try {
+      const next = await memoryPost<MiraInsights>({
+        op: "knowledge-update", memory_id: memoryId, update_id: update.id, resolution,
+        ...(optionId ? { option_id: optionId } : {}), ...(custom ? { custom } : {}),
+      });
+      if (active()) { setData(next); if (next.stale && next.status !== "error") pendingReload.current = true; }
+    } catch (e) { if (active()) setError(e instanceof Error ? e.message : "The memory update could not be applied."); }
+    finally { finishMutation(token.token); }
+  }, [memoryId, beginMutation, finishMutation]);
+
+  return {
+    data, busy, error, updatingTodo, updatingKnowledge,
+    refresh: () => load(true), updateTodo, resolveKnowledge,
+  };
 }
 export type MiraInsightsState = ReturnType<typeof useMiraInsights>;

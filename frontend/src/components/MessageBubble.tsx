@@ -69,11 +69,11 @@ function AnswerImages({ images, onOpen }: { images: ChatImage[]; onOpen: (image:
     <div className="mt-3 flex flex-wrap gap-2">
       {shown.map((image) => (
         <figure key={image.id} className="w-28 space-y-1">
-          <button type="button" aria-label={`View image ${image.name}`} onClick={() => onOpen({ src: image.src, caption: image.name })} className="block w-full overflow-hidden rounded-lg border border-paper-line bg-[#EFEDE8] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
+          <button type="button" aria-label={`View image ${image.name}`} onClick={() => onOpen({ src: image.src, caption: image.name })} className="block w-full overflow-hidden rounded-lg border border-paper-line bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={image.src} alt={image.name} loading="lazy" onError={() => setFailed((old) => new Set(old).add(image.id))} className="h-28 w-full object-cover" />
           </button>
-          <figcaption className="truncate font-mono text-[10px] text-[#838174]" title={image.name}>{image.name}</figcaption>
+          <figcaption className="truncate font-mono text-[10px] text-[#71717A]" title={image.name}>{image.name}</figcaption>
         </figure>
       ))}
     </div>
@@ -134,7 +134,7 @@ export function MessageBubble({
       <div className="msg-enter flex flex-col items-end">
         <div className="flex w-full min-w-0 items-end justify-end gap-2.5">
           <div className="min-w-0 max-w-[76%]">
-            <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-[#F4F4F4] px-4 py-2.5 text-[14px] leading-relaxed text-[#1F2023] shadow-sm">
+            <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-white px-4 py-2.5 text-[14px] leading-relaxed text-[#1F2023] shadow-sm">
               {!!message.images?.length && <div className={`grid gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
                 {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="overflow-hidden rounded-lg bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -146,7 +146,7 @@ export function MessageBubble({
           </div>
           <UserAvatar />
         </div>
-        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#838174]">{message.time}</div>}
+        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#71717A]">{message.time}</div>}
         {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
       </div>
     );
@@ -169,7 +169,7 @@ export function MessageBubble({
           </div>
         </div>
       </div>
-      <div className="mt-1 pl-10 font-mono text-[10px] text-[#838174]">{agentName} · {message.time}</div>
+      <div className="mt-1 pl-10 font-mono text-[10px] text-[#71717A]">{agentName} · {message.time}</div>
       {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
     </div>
   );

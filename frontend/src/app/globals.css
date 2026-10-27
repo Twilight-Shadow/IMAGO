@@ -9,8 +9,8 @@ body {
 
 /* App root matches the light panels on overscroll */
 body {
-  background: #faf8f4;
-  color: #44382c;
+  background: #ffffff;
+  color: #3f3f46;
 }
 
 /* Thin scrollbars */
@@ -64,7 +64,7 @@ body {
 /* Memory store hit flash */
 @keyframes flashRow {
   0% {
-    background: rgba(232, 163, 61, 0.2);
+    background: rgba(113, 113, 122, 0.16);
   }
   100% {
     background: transparent;
@@ -88,7 +88,7 @@ body {
   display: inline-block;
   width: 2px;
   height: 1em;
-  background: #b97f2e;
+  background: #71717a;
   margin-left: 2px;
   vertical-align: -2px;
   animation: caretBlink 0.8s step-end infinite;
@@ -118,6 +118,6 @@ body {
 }
 
 /* A quiet desktop surface; keep the console's own Geist typography. */
-::selection { background: #ead8bd; color: #51412f; }
+::selection { background: #e4e4e7; color: #27272a; }
 button, a, input, summary { -webkit-tap-highlight-color: transparent; }
-button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #b99b75; outline-offset: 3px; }
+button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #71717a; outline-offset: 3px; }

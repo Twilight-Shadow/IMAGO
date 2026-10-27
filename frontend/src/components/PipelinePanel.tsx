@@ -13,7 +13,7 @@ function Dot({ status }: { status: StepState["status"] }) {
           : "bg-ink-600";
   return (
     <span
-      className={`absolute left-0 top-[5px] h-2 w-2 rounded-full border border-ink-900 ${cls} ${
+      className={`absolute left-0 top-[5px] h-2 w-2 rounded-full border border-[#FFFFFF] ${cls} ${
         status === "skipped" ? "border-ink-600" : ""
       }`}
       aria-hidden
@@ -62,10 +62,10 @@ export function PipelinePanel({ state }: { state: PipelineState }) {
       <div className="relative pb-3 pl-5">
         <span className="absolute left-[3.5px] top-0 h-full w-px bg-ink-line" aria-hidden />
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-md border border-ink-line bg-ink-800/40 p-2">
+          <div className="rounded-md border border-ink-line bg-white p-2">
             <StepRow label="Factual Retrieval" state={state.factual} />
           </div>
-          <div className="rounded-md border border-ink-line bg-ink-800/40 p-2">
+          <div className="rounded-md border border-ink-line bg-white p-2">
             <StepRow label="Background Retrieval" state={state.background} />
           </div>
         </div>

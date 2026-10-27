@@ -201,8 +201,10 @@ def _copy_template(method, template, destination, identifier, session):
                     demo_path_aliases=list(mapping))
     if method == "visualmem":
         manifest["visual_store_user_id"] = template["visual_store_user_id"]
-    for name in ("job.json", "ingest.json", "update.json", "insights.json", "prepare.json"):
+    for name in ("job.json", "ingest.json", "update.json", "insights.json", "prepare.json",
+                 "sessions.json", "sessions.lock"):
         (destination / name).unlink(missing_ok=True)
+    shutil.rmtree(destination / "title-cache", ignore_errors=True)
     dump(destination / "console.json", manifest)
 
 

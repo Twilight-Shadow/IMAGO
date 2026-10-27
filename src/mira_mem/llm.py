@@ -20,7 +20,7 @@ class ModelError(RuntimeError):
 # Short calls normally finish in seconds (stored runs: planner <= 35 s, Reader <= 17 s). A provider that
 # stalls beyond this is retried with the identical request instead of holding the question for minutes.
 # Extraction legitimately runs longer and keeps the client's 120 s read timeout.
-INTERACTIVE_TIMEOUT = {"planner": 40, "reader": 40, "image_description": 40}
+INTERACTIVE_TIMEOUT = {"planner": 40, "reader": 40, "image_description": 40, "session_title": 20}
 
 
 def encode_original_image(path, uri_limit=20 * 1024 * 1024):

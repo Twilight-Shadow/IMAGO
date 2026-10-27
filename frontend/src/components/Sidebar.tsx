@@ -1,11 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { PipelinePanel } from "./PipelinePanel";
 import { EvidencePanel } from "./EvidencePanel";
 import { StoredMemoryPanel } from "./StoredMemoryPanel";
+import { MemorySearchPanel } from "./MemorySearchPanel";
 import { EmptyArchitecture, PipelineSection } from "./SidebarParts";
-import type { MemorySnapshot } from "@/lib/memory-api";
+import type { ChatSession, MemorySearchResult, MemorySnapshot, RecordSelection } from "@/lib/memory-api";
+import type { ArchitectureView } from "@/lib/architecture";
 import type { RetrievalEvidence } from "@/lib/evidence-notes";
 import { EvidenceKind, METHODS, PipelineState } from "@/lib/mock";
 
@@ -42,19 +44,21 @@ function MethodMenu({ method, onChange, disabled }: { method: string; onChange: 
             <div className="px-2.5 pb-1 pt-1.5 font-mono text-[10px] uppercase tracking-wider text-mist/60">
               Memory method
             </div>
-            {METHODS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  onChange(m);
-                  setOpen(false);
-                }}
-                className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] text-[#2C2E32] transition-colors hover:bg-[#F0F0F0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
-              >
-                {m}
-                {m === method && <span className="text-signal">✓</span>}
-              </button>
+            {METHODS.map((m, index) => (
+              <Fragment key={m}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange(m);
+                    setOpen(false);
+                  }}
+                  className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-[13px] text-[#2C2E32] transition-colors hover:bg-[#F0F0F0] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
+                >
+                  {m}
+                  {m === method && <span className="text-signal">✓</span>}
+                </button>
+                {index === 0 && <div role="separator" className="mx-2.5 my-1.5 border-t border-ink-line" />}
+              </Fragment>
             ))}
           </div>
         </>
@@ -63,34 +67,72 @@ function MethodMenu({ method, onChange, disabled }: { method: string; onChange: 
   );
 }
 
+function ChatSessions({ sessions, activeSessionId, onSelect, onNew, loading, disabled, compact = false }: {
+  sessions: ChatSession[]; activeSessionId: string | null;
+  onSelect: (id: string) => void; onNew: () => void;
+  loading: boolean; disabled: boolean; compact?: boolean;
+}) {
+  const button = (session: ChatSession) => <button
+    key={session.id}
+    type="button"
+    disabled={disabled}
+    onClick={() => onSelect(session.id)}
+    title={session.title}
+    aria-current={session.id === activeSessionId ? "true" : undefined}
+    className={`${compact ? "max-w-[180px] shrink-0" : "w-full"} truncate rounded-md px-2 py-1.5 text-left text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40 ${
+      session.id === activeSessionId ? "bg-[#E4E4E7] font-medium text-[#27272A]" : "text-[#71717A] hover:bg-[#F4F4F5] hover:text-[#27272A]"}`}>
+    {session.title || "New chat"}
+  </button>;
+  return <div className={compact ? "flex gap-1 overflow-x-auto px-2 pb-2 md:hidden" : "ml-4 mt-1 hidden border-l border-[#E4E4E7] pl-1.5 md:block"}>
+    <button type="button" disabled={disabled} onClick={onNew}
+      className={`${compact ? "shrink-0" : "w-full"} truncate rounded-md px-2 py-1.5 text-left text-[11px] text-[#52525B] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40`}>
+      + New chat
+    </button>
+    {loading ? <p className="px-2 py-1 text-[10px] text-[#A1A1AA]">Loading chats…</p>
+      : sessions.length ? <div className={compact ? "flex gap-1" : "max-h-64 space-y-0.5 overflow-y-auto scroll-dark"}>{sessions.map(button)}</div>
+      : <p className="px-2 py-1 text-[10px] text-[#A1A1AA]">No chats yet</p>}
+  </div>;
+}
+
 /** The left navigation: the method switch, then the console's pages. */
-export function NavRail({ method, onMethodChange, page, onPage, locked }: {
+export function NavRail({ method, onMethodChange, page, onPage, locked,
+  sessions = [], activeSessionId = null, onSelectSession = () => {}, onNewSession = () => {},
+  sessionsLoading = false, sessionsDisabled = false }: {
   method: string; onMethodChange: (method: string) => void; page: Page; onPage: (page: Page) => void;
   /** Unsaved memory edits keep the console on its current page and method */
   locked: boolean;
+  sessions?: ChatSession[]; activeSessionId?: string | null;
+  onSelectSession?: (id: string) => void; onNewSession?: () => void;
+  sessionsLoading?: boolean; sessionsDisabled?: boolean;
 }) {
+  const sessionMenu = <ChatSessions sessions={sessions} activeSessionId={activeSessionId}
+    onSelect={onSelectSession} onNew={onNewSession} loading={sessionsLoading} disabled={sessionsDisabled} />;
   return (
-    <nav aria-label="Console" className="flex shrink-0 flex-col border-ink-line bg-ink-950 md:h-full md:w-[204px] md:border-r">
+    <nav aria-label="Console" className="flex shrink-0 flex-col border-ink-line bg-ink-950 md:h-full md:w-[248px] md:border-r">
       <div className="flex items-center gap-2 border-b border-ink-line px-4 py-3">
         <MethodMenu method={method} onChange={onMethodChange} disabled={locked} />
-        <span className="inline-block h-2.5 w-2.5 rounded-[3px] bg-signal" aria-hidden />
+
         <h1 className="truncate text-[15px] font-semibold tracking-tight text-[#1F2023]">{method}</h1>
       </div>
       <div className="flex gap-1 p-2 md:flex-col">
-        {PAGES.map((item) => {
+        {PAGES.map((item, index) => {
           const active = item.id === page;
           // Memory management and TODO belong to MIRA-MEM; the baselines show their retrieval in Chat only.
           const offered = item.id === "chat" || method === "MIRA-MEM";
-          return <button key={item.id} type="button" aria-current={active ? "page" : undefined} disabled={(locked && !active) || !offered} onClick={() => onPage(item.id)}
-            title={!offered ? `${item.label} is available for MIRA-MEM` : locked && !active ? "Save or discard your memory edits first" : item.label}
-            className={`flex flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40 md:flex-none ${
-              active ? "bg-[#E9E2D8] text-[#564431]" : "text-[#4D5157] hover:bg-ink-800 hover:text-[#1F2023]"}`}>
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>{item.icon}</svg>
-            <span className="truncate">{item.label}</span>
-          </button>;
+          return <Fragment key={item.id}>
+            <button type="button" aria-current={active ? "page" : undefined} disabled={(locked && !active) || !offered} onClick={() => onPage(item.id)}
+              title={!offered ? `${item.label} is available for MIRA-MEM` : locked && !active ? "Save or discard your memory edits first" : item.label}
+              className={`flex flex-1 items-center gap-2.5 rounded-md px-3 py-2 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40 md:flex-none ${
+                active ? "bg-[#E4E4E7] text-[#3F3F46]" : "text-[#4D5157] hover:bg-ink-800 hover:text-[#1F2023]"}`}>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>{item.icon}</svg>
+              <span className="truncate">{item.label}</span>
+            </button>
+            {index === 0 && method === "MIRA-MEM" && sessionMenu}
+          </Fragment>;
         })}
       </div>
-      <div className="mt-auto hidden px-5 pb-5 pt-8 md:block"><div className="border-t border-ink-line pt-4 text-[10px] leading-5 text-[#A3927E]">Current memory<span className="block text-[#BCAD9B]">MIRA-MEM · Research demo</span></div></div>
+      {method === "MIRA-MEM" && <ChatSessions sessions={sessions} activeSessionId={activeSessionId}
+        onSelect={onSelectSession} onNew={onNewSession} loading={sessionsLoading} disabled={sessionsDisabled} compact />}
     </nav>
   );
 }
@@ -109,10 +151,10 @@ export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHov
     else if (hoveredEvidence?.startsWith("B")) setEvidenceKind("background");
   }, [hoveredEvidence]);
   return (
-    <div className="flex h-full flex-col bg-ink-900">
-      {inspection ? <div className="flex items-center justify-between gap-3 border-b border-ink-line px-5 py-4 text-[11px] text-[#8B7763]"><span>Evidence for selected answer</span><button type="button" onClick={onLatestEvidence} className="rounded-md border border-ink-line px-2 py-1 hover:bg-ink-800">Latest question</button></div>
+    <div className="flex h-full flex-col bg-white">
+      {inspection ? <div className="flex items-center justify-between gap-3 border-b border-ink-line px-5 py-4 text-[11px] text-[#71717A]"><span>Evidence for selected answer</span><button type="button" onClick={onLatestEvidence} className="rounded-md border border-ink-line px-2 py-1 hover:bg-[#F4F4F5]">Latest question</button></div>
         : <PipelineSection steps={{ ...pipeline }} idle={!evidence}><PipelinePanel state={pipeline} /></PipelineSection>}
-      <div className="min-h-0 flex-1 overflow-y-auto scroll-dark px-5 pb-4 pt-3">
+      <div className="min-h-0 flex-1 overflow-y-auto bg-white scroll-dark px-5 pb-4 pt-3">
         <EvidencePanel evidence={evidence} memoryId={memoryId} activeKind={evidenceKind} onSelectKind={setEvidenceKind}
           hoveredEvidence={hoveredEvidence} onHoverEvidence={onHoverEvidence} answering={answering} />
       </div>
@@ -135,7 +177,7 @@ export function MemoryPage({ importer, architecture }: { importer: React.ReactNo
             shown === t.id ? "border-[#0D0D0D] font-medium text-[#0D0D0D]" : "border-transparent text-[#6E6E6E] hover:text-[#0D0D0D]"}`}>{t.label}</button>)}
       </div>}
       <div className={shown === "import" ? "min-h-0 flex-1 overflow-y-auto scroll-paper" : "hidden"}>{importer}</div>
-      {architecture && <div className={shown === "architecture" ? "min-h-0 flex-1 overflow-y-auto scroll-paper px-6 py-5" : "hidden"}>{architecture}</div>}
+      {architecture && <div className={shown === "architecture" ? "min-h-0 flex-1 overflow-y-auto scroll-paper px-6 py-5 lg:overflow-hidden" : "hidden"}>{architecture}</div>}
     </div>
   );
 }
@@ -143,8 +185,28 @@ export function MemoryPage({ importer, architecture }: { importer: React.ReactNo
 export function MiraArchitecture({ snapshot, onRefresh, dirty, onDirty }: {
   snapshot: MemorySnapshot | null; onRefresh: () => Promise<void>; dirty: boolean; onDirty: (value: boolean) => void;
 }) {
-  return snapshot ? <StoredMemoryPanel key={snapshot.memory.id} snapshot={snapshot} onRefresh={onRefresh} dirty={dirty} onDirty={onDirty} />
-    : <EmptyArchitecture tabs={["Overview", "Hypergraph", "TKG", "MGIDT"]} />;
+  const [view, setView] = useState<ArchitectureView>("overview");
+  const [selection, setSelection] = useState<RecordSelection | null>(null);
+  useEffect(() => { setView("overview"); setSelection(null); }, [snapshot?.memory.id]);
+  const focusSearch = useCallback((result: MemorySearchResult) => {
+    if (!snapshot || dirty) return;
+    if (result.kind === "episode") { setView("episodic"); setSelection({ kind: "episode", id: result.id }); return; }
+    if (result.kind === "entity") { setView("tkg"); setSelection({ kind: "entity", id: result.id }); return; }
+    if (result.kind === "fact") { setView("tkg"); setSelection({ kind: "fact", id: result.id }); return; }
+    const imageId = result.image_id ?? result.id.slice(0, result.id.lastIndexOf(":"));
+    setView("image");
+    setSelection(result.kind === "region" && result.crop_id
+      ? { kind: "crop", id: imageId, cropId: result.crop_id }
+      : { kind: "image", id: imageId });
+  }, [dirty, snapshot]);
+  return snapshot ? <div className="flex min-h-0 flex-col gap-5 lg:h-full lg:flex-row lg:items-stretch">
+    <div className="min-w-0 flex-1 lg:h-full lg:overflow-y-auto lg:pr-1 scroll-paper">
+      <StoredMemoryPanel key={snapshot.memory.id} snapshot={snapshot} onRefresh={onRefresh} dirty={dirty} onDirty={onDirty}
+        view={view} onView={setView} selection={selection} onSelection={setSelection} />
+    </div>
+    <MemorySearchPanel memoryId={snapshot.memory.id} onFocus={focusSearch} disabled={dirty} />
+  </div>
+    : <EmptyArchitecture tabs={["Overview", "Hypergraph", "MMKG", "MGIDT"]} />;
 }
 
 /** A method of the console whose pages are not built yet. */

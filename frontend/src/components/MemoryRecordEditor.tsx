@@ -6,6 +6,39 @@ import { memoryAsset, memoryGet, memoryPost, type MemorySnapshot, type RecordSel
 const input = "mt-1 w-full rounded-md border border-[#D3D5D8] bg-[#F2F2F3] px-2.5 py-2 text-[12px] text-[#101F38] outline-none focus:border-[#92B9EE] disabled:opacity-50";
 const lines = (text: string) => text.split("\n").map((v) => v.trim()).filter(Boolean);
 
+type PickerOption = { value: string; label: string; hint?: string };
+
+function SearchPicker({ label, value, options, placeholder, onChange }: {
+  label: string; value: string; options: PickerOption[]; placeholder: string; onChange: (value: string) => void;
+}) {
+  const [query, setQuery] = useState("");
+  const selected = options.find((option) => option.value === value);
+  const matches = useMemo(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return [];
+    return options.filter((option) =>
+      `${option.label} ${option.value} ${option.hint ?? ""}`.toLowerCase().includes(needle)).slice(0, 30);
+  }, [options, query]);
+  return <div className="block">
+    <div className="text-[10px] text-[#565B61]">{label}</div>
+    <div className="relative mt-1">
+      <input value={query} onChange={(event) => setQuery(event.target.value)}
+        placeholder={query ? placeholder : selected?.label || placeholder}
+        aria-label={`${label} search`} className={input.replace("mt-1 ", "")} />
+      {!!query && <div className="absolute left-0 right-0 top-full z-20 mt-1 max-h-52 overflow-y-auto rounded-md border border-[#D3D5D8] bg-white py-1 shadow-lg">
+        {matches.map((option) => <button key={option.value} type="button"
+          onClick={() => { onChange(option.value); setQuery(""); }}
+          className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left text-[11px] text-[#34363A] hover:bg-[#E4E5E7]">
+          <span className="min-w-0 flex-1 truncate">{option.label}</span>
+          {option.hint && <span className="max-w-[45%] truncate font-mono text-[9px] text-[#8A9099]">{option.hint}</span>}
+        </button>)}
+        {!matches.length && <p className="px-2.5 py-2 text-[10px] text-[#6B7078]">No matching records.</p>}
+      </div>}
+    </div>
+    {selected && <p className="mt-1 truncate text-[9px] text-[#6E86A8]">{selected.label}{selected.hint ? ` · ${selected.hint}` : ""}</p>}
+  </div>;
+}
+
 export function MemoryRecordEditor({ snapshot, selection, disabled, onSaved, onDirty }: {
   snapshot: MemorySnapshot; selection: RecordSelection; disabled: boolean;
   onSaved: () => Promise<void>; onDirty: (value: boolean) => void;
@@ -33,6 +66,15 @@ export function MemoryRecordEditor({ snapshot, selection, disabled, onSaved, onD
   const entities = useMemo(() => new Map(snapshot.graph.entity.map((e) => [e.id, e])), [snapshot.graph.entity]);
   const memberIds = useMemo(() => new Set(draft.members), [draft.members]);
   const availableMembers = useMemo(() => snapshot.graph.entity.filter((e) => !memberIds.has(e.id) && `${e.name} ${e.id} ${e.aliases?.join(" ") ?? ""}`.toLowerCase().includes(memberQuery.toLowerCase())), [snapshot.graph.entity, memberIds, memberQuery]);
+  const entityOptions = useMemo<PickerOption[]>(() => snapshot.graph.entity.map((e) => ({
+    value: e.id, label: e.name, hint: e.aliases?.join(", ") || e.id,
+  })), [snapshot.graph.entity]);
+  const parentOptions = useMemo<PickerOption[]>(() => image && crop ? [
+    { value: image.root_id, label: "Original image", hint: image.id },
+    ...image.crops.filter((item) => item.id !== crop.id).map((item) => ({
+      value: item.id, label: item.labels.join(", ") || item.id, hint: item.id,
+    })),
+  ] : [], [image, crop]);
   const [source, setSource] = useState<{ user: string; assistant: string; date: string } | null>(null);
   const [imageError, setImageError] = useState(false);
   const dirty = JSON.stringify(base) !== JSON.stringify(draft);
@@ -74,7 +116,9 @@ export function MemoryRecordEditor({ snapshot, selection, disabled, onSaved, onD
   const textField = (label: string, key: "name" | "aliases" | "description" | "predicate" | "caption" | "labels", multiline = false) => <label className="block text-[10px] text-[#565B61]">{label}
     {multiline ? <textarea value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} rows={key === "description" || key === "caption" ? 4 : 2} className={input} />
       : <input value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} className={input} />}</label>;
-  const endpoint = (label: string, key: "subject_id" | "object_id") => <label className="block text-[10px] text-[#565B61]">{label}<select value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} className={input}>{snapshot.graph.entity.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}</select></label>;
+  const endpoint = (label: string, key: "subject_id" | "object_id") => <SearchPicker label={label} value={draft[key]}
+    options={entityOptions} placeholder={`Search ${label.toLowerCase()}…`}
+    onChange={(value) => setDraft({ ...draft, [key]: value })} />;
   const timeField = (label: string, key: "start" | "end") => <label className="block text-[10px] text-[#565B61]">{label}<input aria-label={label} value={draft[key]} onChange={(e) => setDraft({ ...draft, [key]: e.target.value })} placeholder="YYYY-MM-DD · unset" maxLength={10} className={`${input} font-mono`} /></label>;
 
   return <section className="space-y-3 p-4" aria-label="Revise memory record">
@@ -108,7 +152,9 @@ export function MemoryRecordEditor({ snapshot, selection, disabled, onSaved, onD
           // Assets come from the validated memory endpoint; preserve original dimensions.
           // eslint-disable-next-line @next/next/no-img-element
           : <img src={memoryAsset(snapshot.memory.id, image.id, crop?.id)} alt={crop?.labels.join(", ") || image.caption || "Memory image"} onError={() => setImageError(true)} className="max-h-48 w-full rounded-lg bg-[#F5F5F6] object-contain" />}
-        {crop ? <>{textField("Region labels · one per line", "labels", true)}<label className="block text-[10px] text-[#565B61]">Parent region<select value={draft.parent_id} onChange={(e) => setDraft({ ...draft, parent_id: e.target.value })} className={input}><option value={image.root_id}>Original image</option>{image.crops.filter((c) => c.id !== crop.id).map((c) => <option key={c.id} value={c.id}>{c.labels.join(", ") || c.id}</option>)}</select></label></> : textField("Caption", "caption", true)}
+        {crop ? <>{textField("Region labels · one per line", "labels", true)}<SearchPicker label="Parent region" value={draft.parent_id}
+          options={parentOptions} placeholder="Search parent region…"
+          onChange={(value) => setDraft({ ...draft, parent_id: value })} /></> : textField("Caption", "caption", true)}
       </>}
     </fieldset>
     {error && <p role="alert" className="text-[11px] leading-relaxed text-red-700">{error}</p>}

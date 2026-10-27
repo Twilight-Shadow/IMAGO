@@ -13,10 +13,11 @@ export function ChatArea({
   onClear,
   onToggleSidebar,
   memoryName, statusText, error, updating,
-  agentName = "Mira", allowImages = true, headerNote, context, recommendation, draftRequest,
+  agentName = "Mira", allowImages = true, headerNote, context, suggestion, draftRequest,
+  clearLabel = "Clear",
 }: {
   context?: React.ReactNode;
-  recommendation?: React.ReactNode;
+  suggestion?: string;
   draftRequest?: { id: number; text: string } | null;
   updating?: boolean;
   agentName?: string;
@@ -29,6 +30,8 @@ export function ChatArea({
   onInspectEvidence?: (message: ChatMessage, id: string) => void;
   onSend: (text: string, images: ChatImage[]) => void;
   onClear: () => void;
+  /** Label for the clear button (MIRA uses New chat) */
+  clearLabel?: string;
   onToggleSidebar: () => void;
   memoryName?: string;
   statusText?: string;
@@ -54,6 +57,14 @@ export function ChatArea({
   // Workers may report initialization phases, including jobs from older versions.
   // Keep those internal steps out of every method's conversation UI.
   const replyStatus = /^\s*(?:opening|loading)\s+(?:the\s+)?memory\b/i.test(statusText ?? "") ? "Thinking…" : statusText;
+  const suggestionText = suggestion?.trim() ?? "";
+  const ghostSuggestion = !busy && !draft && suggestionText ? suggestionText : "";
+  function completeSuggestion(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key !== "Tab" || busy || !suggestionText) return;
+    if (draft && !suggestionText.toLowerCase().startsWith(draft.toLowerCase())) return;
+    e.preventDefault();
+    setDraft(suggestionText);
+  }
   useEffect(() => { mounted.current = true; const urls = pendingUrls.current; return () => { mounted.current = false; urls.forEach((url) => URL.revokeObjectURL(url)); urls.clear(); }; }, []);
 
   async function addImages(files: File[]) {
@@ -132,21 +143,21 @@ export function ChatArea({
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="rounded-md border border-paper-line px-2 py-1 text-[12px] text-[#5A5F6E] transition-colors hover:bg-paper md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
+          className="rounded-md border border-paper-line px-2 py-1 text-[12px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
           aria-label="Open memory panels"
         >
           Panels
         </button>
         <div className="flex items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#EDE6DC] text-[13px] font-semibold text-[#786049]">
+          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F4F4F5] text-[13px] font-semibold text-[#3F3F46]">
             {agentName.slice(0, 1)}
           </span>
           <div className="leading-tight">
-            <div className="text-[14px] font-medium text-[#514438]">{agentName}</div>
+            <div className="text-[14px] font-medium text-[#3F3F46]">{agentName}</div>
           </div>
         </div>
-        {headerNote && !updating && <span className="ml-auto rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]">{headerNote}</span>}
-        {updating && <span role="status" className="ml-auto flex items-center gap-1.5 rounded-full bg-[#E9E7DE] px-2.5 py-0.5 font-mono text-[10px] text-[#7D7B70]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
+        {headerNote && !updating && <span className="ml-auto rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]">{headerNote}</span>}
+        {updating && <span role="status" className="ml-auto flex items-center gap-1.5 rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
       </header>
 
       {/* Message stream */}
@@ -157,8 +168,8 @@ export function ChatArea({
         <div ref={contentRef} className="space-y-4">
         {messages.length === 0 ? (
           <div className="flex min-h-[180px] flex-col items-center justify-center gap-3 px-4 py-8 text-center">
-            <span className="text-[20px] font-medium tracking-tight text-[#7D6A56]">{memoryName ? "Where shall we pick up?" : "Your next conversation starts here."}</span>
-            {!memoryName && <span className="text-[12px] text-[#9B8B79]">Open a memory to get started.</span>}
+            <span className="text-[20px] font-medium tracking-tight text-[#3F3F46]">{memoryName ? "Where shall we pick up?" : "Your next conversation starts here."}</span>
+            {!memoryName && <span className="text-[12px] text-[#71717A]">Open a memory to get started.</span>}
           </div>
         ) : (
           <>
@@ -177,7 +188,7 @@ export function ChatArea({
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
                   {agentName.slice(0, 1)}
                 </span>
-                <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#8B897D]">
+                <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#71717A]">
                   {replyStatus || "retrieving memories…"}
                 </div>
               </div>
@@ -190,41 +201,45 @@ export function ChatArea({
 
       {/* Composer */}
       <div className="border-t border-paper-line bg-paper-card/80 px-5 py-4 md:px-6">
-        {recommendation && <FadingRecommendation visible={draft.length === 0 && !busy}>{recommendation}</FadingRecommendation>}
         {error && <p role="alert" className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800">{error}</p>}
         {uploadError && <p role="alert" className="mb-3 text-[12px] text-red-800">{uploadError}</p>}
         {!!images.length && <div aria-label="Attached images" className="mb-3 flex flex-wrap gap-3">{images.map((image) => <div key={image.id} className="relative w-24 rounded-lg border border-paper-line bg-white p-1.5">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img src={image.src} alt={`Attached: ${image.name}`} className="h-16 w-full rounded object-contain" />
-          <span className="mt-1 block truncate text-[9px] text-[#737269]" title={image.name}>{image.name}</span>
+          <span className="mt-1 block truncate text-[9px] text-[#71717A]" title={image.name}>{image.name}</span>
           <button type="button" disabled={busy || uploading} aria-label={`Remove image ${image.name}`} onClick={() => removeImage(image)} className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#0D0D0D] text-[12px] text-white">×</button>
         </div>)}</div>}
         <form onSubmit={submit} className="flex items-end gap-3">
           <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(Array.from(e.target.files ?? []))} className="hidden" />
-          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-paper focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
+          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-[#F4F4F5] focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
           </button>}
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
-          <input
-            id={inputId}
-            ref={composer}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onPaste={paste}
-            disabled={busy}
-            placeholder={busy ? statusText || `${agentName} is thinking…` : memoryName ? "Ask about this memory…" : "Open a memory under Import first"}
-            className="h-11 min-w-0 flex-1 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#23262E] placeholder:text-[#767469] focus:outline-none focus:ring-2 focus:ring-signal/60 disabled:opacity-60"
-            autoComplete="off"
-          />
+          <div className="relative flex h-11 min-w-0 flex-1 items-center rounded-xl border border-paper-line bg-paper-card focus-within:ring-2 focus-within:ring-signal/60">
+            {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-4 right-16 z-0 flex items-center truncate text-[14px] text-[#A1A1AA]">{ghostSuggestion}</span>}
+            {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute right-3 top-1/2 z-20 -translate-y-1/2 rounded border border-[#E4E4E7] bg-white px-1.5 py-0.5 font-mono text-[9px] text-[#A1A1AA]">Tab</span>}
+            <input
+              id={inputId}
+              ref={composer}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={paste}
+              onKeyDown={completeSuggestion}
+              disabled={busy}
+              placeholder={busy ? statusText || `${agentName} is thinking…` : memoryName ? (ghostSuggestion ? "" : "Ask about this memory…") : "Open a memory under Import first"}
+              className="relative z-10 h-full w-full rounded-xl bg-transparent px-4 pr-16 text-[14px] text-[#23262E] placeholder:text-[#71717A] focus:outline-none disabled:opacity-60"
+              autoComplete="off"
+            />
+          </div>
           <button
             type="button"
             onClick={() => { images.forEach(removeImage); setDraft(""); setUploadError(""); onClear(); }}
             disabled={busy || uploading || (!messages.length && !images.length && !draft)}
-            className="h-11 rounded-xl border border-paper-line bg-paper-card px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-paper hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40"
+            className="h-11 rounded-xl border border-paper-line bg-[#FFFFFF] px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40"
           >
-            Clear
+            {clearLabel}
           </button>
           <button
             type="submit"
@@ -237,30 +252,4 @@ export function ChatArea({
       </div>
     </div>
   );
-}
-
-
-/** Fade first, then release the layout space; no slide or height animation. */
-function FadingRecommendation({ visible, children }: { visible: boolean; children: React.ReactNode }) {
-  const [present, setPresent] = useState(visible);
-  const [opaque, setOpaque] = useState(visible);
-  useEffect(() => {
-    let first = 0, second = 0;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setPresent(visible); setOpaque(visible);
-    } else if (visible) {
-      setPresent(true);
-      first = requestAnimationFrame(() => { second = requestAnimationFrame(() => setOpaque(true)); });
-    } else {
-      setOpaque(false);
-      timer = setTimeout(() => setPresent(false), 200);
-    }
-    return () => { cancelAnimationFrame(first); cancelAnimationFrame(second); if (timer) clearTimeout(timer); };
-  }, [visible]);
-  if (!present) return null;
-  return <div data-recommendation-transition data-open={visible} aria-hidden={!visible} inert={!visible}
-    className={`transition-opacity duration-200 ease-out motion-reduce:transition-none ${opaque ? "opacity-100" : "opacity-0"} ${visible ? "" : "pointer-events-none"}`}>
-    <div className="overflow-hidden">{children}</div>
-  </div>;
 }

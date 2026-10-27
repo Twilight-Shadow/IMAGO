@@ -9,13 +9,14 @@ from .prompts import PLANNER
 from .context import planner_parts, provenance_context, message_text, echo_context
 from .matching import NativeMatcher
 from .ppr import FactTable, query_guided_ppr
+from .plan_repair import simplify_plan
 from .util import normalize, stable_id
 from .vision import image_view
 from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v5"
+RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v6-hypergraph-repair"
 
 
 def validate_plan(raw, question, image_ids=()):
@@ -220,7 +221,10 @@ class Retriever:
     def fact_table(self, graph):
         """The fact graph as PPR arrays, built once per memory revision instead of once per question."""
         if self._fact_table is None or self._fact_table[0] != self._revision:
-            self._fact_table = (self._revision, FactTable(graph["entity"], graph["fact"]))
+            episodes = graph.get("episode") if self.settings.ppr_prov_weight > 0 else None
+            turns = {t["id"]: t for t in self.store.all("turn")} if episodes else None
+            self._fact_table = (self._revision, FactTable(graph["entity"], graph["fact"], episodes, turns,
+                                                          self.settings.ppr_prov_weight))
         return self._fact_table[1]
 
     def _plan(self, current, planner_input):
@@ -265,6 +269,7 @@ class Retriever:
         plan, planner_attempts = self._plan(current, planner_input)
         planning_seconds = time.perf_counter() - start
         graph = self.graph()
+        plan, hypergraph_repair = simplify_plan(plan, graph["entity"], graph["episode"], self.emb)
         match = self.matcher.match(plan, self.emb, self.settings)
         echo = None
         if answering and self.settings.echo_enabled and plan["route"] in ("context", "both"):
@@ -325,6 +330,7 @@ class Retriever:
             echo["background"], echo["images"] = echo_context(
                 self.store, [t["turn_id"] for t in echo["turns"]], current, graph)
         trace = {"id": current["id"], "query": current["user"], "plan": plan,
+                 "hypergraph_repair": hypergraph_repair,
                  "speakers": dict(current.get("speakers", {})),
                  "requested_route": plan["route"], "executed_route": route, "echo_called": route != "fact",
                  "revision": self.store.revision, "match": match,

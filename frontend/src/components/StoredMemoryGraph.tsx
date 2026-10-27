@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ArchitectureView } from "@/lib/architecture";
-import type { FactRecord, MemorySnapshot, RecordSelection } from "@/lib/memory-api";
+import { memoryAsset, type FactRecord, type MemorySnapshot, type RecordSelection } from "@/lib/memory-api";
 import { memoryScene, recordKey, type Bounds, type MemoryScene, type Point, type SceneEdge, type SceneNode, type ScenePlane } from "@/lib/memory-scene";
 
 type Transform = { x: number; y: number; scale: number };
@@ -65,6 +65,37 @@ function sceneShows(scene: MemoryScene, selection: RecordSelection) {
   return scene.nodes.some((node) => !node.inert && recordKey(node.selection) === key);
 }
 
+/** The structure a selection should focus: hyperedge, triple, or the selected MGIDT point's parent edge. */
+function focusTarget(scene: MemoryScene, prepared: Prepared | null, selection: RecordSelection): Bounds | null {
+  const curve = (edge: SceneEdge) => prepared?.curves.find((item) => item.edge === edge);
+  if (selection.kind === "episode") return scene.hulls.find((hull) => hull.id === selection.id)?.bounds ?? null;
+  if (selection.kind === "fact") {
+    const edge = scene.edges.find((item) => item.fact?.id === selection.id);
+    return edge ? curve(edge)?.bounds ?? bounds([edge.a, edge.b]) : null;
+  }
+  if (selection.kind === "entity") {
+    const hulls = scene.hulls.filter((hull) => hull.members?.includes(selection.id));
+    if (hulls.length) return hulls.sort((a, b) => a.bounds.width * a.bounds.height - b.bounds.width * b.bounds.height)[0].bounds;
+    const edge = scene.edges.find((item) => item.fact && (item.fact.subject_id === selection.id || item.fact.object_id === selection.id));
+    if (edge) return curve(edge)?.bounds ?? bounds([edge.a, edge.b]);
+  }
+  if (selection.kind === "crop") {
+    const edge = scene.edges.find((item) => item.key === "parent-" + selection.id + selection.cropId);
+    if (edge) return bounds([edge.a, edge.b]);
+    const points = scene.nodes.filter((node) => recordKey(node.selection) === recordKey(selection));
+    return points.length ? bounds(points) : null;
+  }
+  if (selection.kind === "image") {
+    const root = scene.nodes.find((node) => node.selection.kind === "image" && node.selection.id === selection.id);
+    if (!root) return null;
+    const points = [root, ...scene.edges.filter((edge) => edge.a.x === root.x && edge.a.y === root.y &&
+      edge.key.startsWith("parent-" + selection.id)).flatMap((edge) => [edge.a, edge.b])];
+    return bounds(points);
+  }
+  const points = scene.nodes.filter((node) => recordKey(node.selection) === recordKey(selection));
+  return points.length ? bounds(points) : null;
+}
+
 // Plane titles sit left of their planes at a constant size on screen, wrapped to TITLE.width; the overview keeps
 // TITLE.room free on the left of the canvas for them.
 const TITLE = { font: 14, line: 18, width: 118, gap: 26, room: 108 };
@@ -117,6 +148,32 @@ function distance(point: Point, a: Point, b: Point) {
   return Math.hypot(point.x - a.x - t * dx, point.y - a.y - t * dy);
 }
 
+const VISUAL_ZOOM = 0.8;
+const IMAGE_PIXELS = { root: 208, crop: 112, entity: 96 };
+
+function focusTransform(box: Bounds, width: number, height: number): Transform {
+  const scale = Math.max(.025, Math.min(4, (width * .5) / Math.max(120, box.width),
+    (height * .5) / Math.max(120, box.height)));
+  return { scale, x: width / 2 - (box.x + box.width / 2) * scale,
+    y: height / 2 - (box.y + box.height / 2) * scale };
+}
+
+function thumbnail(cache: Map<string, HTMLImageElement>, failed: Set<string>, url: string, ready: () => void) {
+  if (failed.has(url)) return null;
+  const cached = cache.get(url);
+  if (cached) return cached;
+  const image = new Image();
+  image.decoding = "async";
+  let notified = false;
+  const notify = () => { if (!notified) { notified = true; ready(); } };
+  image.onload = () => { image.decode?.().catch(() => undefined).finally(notify); };
+  image.onerror = () => { failed.add(url); cache.delete(url); notify(); };
+  image.src = url;
+  cache.set(url, image);
+  setTimeout(notify, 100);
+  return image;
+}
+
 export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView }: {
   snapshot: MemorySnapshot; view: ArchitectureView; selection: RecordSelection | null;
   /** Called with null when the selection is cleared (a click on empty canvas, or Escape) */
@@ -134,6 +191,10 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
   const props = useRef({ selection, onSelect, onView, snapshot, scene });
   props.current = { selection, onSelect, onView, snapshot, scene };
   const lit = useRef<{ key: string; scene: MemoryScene | null; related: Set<string>; shown: boolean }>({ key: "", scene: null, related: new Set(), shown: false });
+  const imageCache = useRef(new Map<string, HTMLImageElement>()), imageFailed = useRef(new Set<string>());
+  const scheduleRef = useRef<() => void>(() => {});
+  const pendingFocus = useRef<{ box: Bounds; selection: RecordSelection; scene: MemoryScene } | null>(null);
+  const focusedSelection = useRef<RecordSelection | null>(null), focusedView = useRef<ArchitectureView | null>(null);
   const drag = useRef<{ x: number; y: number; start: Transform; moved: boolean } | null>(null);
   const pendingCamera = useRef<ReturnType<typeof cameras.get> | "opening">(undefined);
 
@@ -152,8 +213,16 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     frame.current = 0;
     const ctx = canvas.current?.getContext("2d"), data = prepared.current;
     if (!ctx || !data) return;
-    const { width, height, dpr } = screen.current, t = transform.current, current = data.scene;
+    const { width, height, dpr } = screen.current, current = data.scene;
     if (!width || !height) return;
+    const pending = pendingFocus.current;
+    if (pending && pending.selection === props.current.selection && pending.scene === current) {
+      transform.current = focusTransform(pending.box, width, height);
+      focusedSelection.current = pending.selection;
+      focusedView.current = view;
+      pendingFocus.current = null;
+    }
+    const t = transform.current;
     const chosen = props.current.selection, litKey = `${chosen ? recordKey(chosen) : ""}@${props.current.snapshot.revision}`;
     if (lit.current.key !== litKey || lit.current.scene !== current) {
       lit.current = { key: litKey, scene: current, related: relatedKeys(props.current.snapshot.graph, chosen), shown: !!chosen && sceneShows(current, chosen) };
@@ -203,22 +272,49 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     for (const node of nodes) {
       const key = recordKey(node.selection), active = key === selectedKey, highlight = related.has(key);
       ctx.globalAlpha = selected && !highlight ? .45 : 1;
-      const base = node.radius ?? 7, radius = Math.max(active ? base + 2 : base, 1.4 / t.scale);
-      ctx.strokeStyle = highlight ? "#D4881C" : node.color; ctx.lineWidth = (highlight ? 2 : 1.3) / t.scale;
-      if (highlight) { const alpha = ctx.globalAlpha; ctx.globalAlpha = .16; ctx.fillStyle = node.color; ctx.beginPath(); ctx.arc(node.x, node.y, radius + 5 / t.scale, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = alpha; }
-      if (node.shape === "square") {
-        ctx.fillStyle = "#FFFFFF"; ctx.fillRect(node.x - radius, node.y - radius, radius * 2, radius * 2); ctx.strokeRect(node.x - radius, node.y - radius, radius * 2, radius * 2);
+      const imageUrl = node.visual && (view === "tkg" || view === "image") && t.scale >= VISUAL_ZOOM
+        ? memoryAsset(props.current.snapshot.memory.id, node.visual.imageId, node.visual.cropId) : "";
+      const image = imageUrl ? thumbnail(imageCache.current, imageFailed.current, imageUrl, () => scheduleRef.current()) : null;
+      const imageDrawn = !!image?.complete && image.naturalWidth > 0;
+      const imagePixels = view === "image" ? (node.selection.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity;
+      const aspect = image ? image.naturalWidth / image.naturalHeight : 1;
+      const longest = imagePixels / t.scale;
+      const imageWidth = imageDrawn ? (aspect >= 1 ? longest : longest * aspect) : 0;
+      const imageHeight = imageDrawn ? (aspect >= 1 ? longest / aspect : longest) : 0;
+      const base = node.radius ?? 7;
+      const radius = imageDrawn ? Math.max(imageWidth, imageHeight) / 2 : Math.max(active ? base + 2 : base, 1.4 / t.scale);
+      if (imageDrawn && image) {
+        if (highlight) {
+          const alpha = ctx.globalAlpha;
+          ctx.globalAlpha = .14; ctx.fillStyle = node.color;
+          ctx.fillRect(node.x - imageWidth / 2 - 4 / t.scale, node.y - imageHeight / 2 - 4 / t.scale,
+            imageWidth + 8 / t.scale, imageHeight + 8 / t.scale);
+          ctx.globalAlpha = alpha;
+        }
+        ctx.fillStyle = "#FFFFFF";
+        ctx.fillRect(node.x - imageWidth / 2, node.y - imageHeight / 2, imageWidth, imageHeight);
+        ctx.drawImage(image, node.x - imageWidth / 2, node.y - imageHeight / 2, imageWidth, imageHeight);
+        ctx.strokeStyle = highlight ? "#D4881C" : node.color;
+        ctx.lineWidth = (highlight ? 2.5 : 1.5) / t.scale;
+        ctx.strokeRect(node.x - imageWidth / 2, node.y - imageHeight / 2, imageWidth, imageHeight);
       } else {
-        ctx.beginPath(); ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
-        ctx.fillStyle = "#FFFFFF"; ctx.fill(); ctx.stroke();
+        ctx.strokeStyle = highlight ? "#D4881C" : node.color; ctx.lineWidth = (highlight ? 2 : 1.3) / t.scale;
+        if (highlight) { const alpha = ctx.globalAlpha; ctx.globalAlpha = .16; ctx.fillStyle = node.color; ctx.beginPath(); ctx.arc(node.x, node.y, radius + 5 / t.scale, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = alpha; }
+        if (node.shape === "square") {
+          ctx.fillStyle = "#FFFFFF"; ctx.fillRect(node.x - radius, node.y - radius, radius * 2, radius * 2); ctx.strokeRect(node.x - radius, node.y - radius, radius * 2, radius * 2);
+        } else {
+          ctx.beginPath(); ctx.arc(node.x, node.y, radius, 0, Math.PI * 2);
+          ctx.fillStyle = "#FFFFFF"; ctx.fill(); ctx.stroke();
+        }
       }
       const size = current.labelSize ?? 11, cell = `${Math.floor((node.x * t.scale + t.x) / (size * 11))}:${Math.floor((node.y * t.scale + t.y) / (size * 2.2))}`;
+      const labelOffset = imageDrawn ? imageHeight / 2 : radius;
       if (highlight || (!node.quiet && t.scale >= current.labelScale && nodes.length < 260 && !occupied.has(cell))) {
         occupied.add(cell);
-        if (active) nodeLabels.push({ node, y: node.y + radius + 7 / t.scale, active });
+        if (active) nodeLabels.push({ node, y: node.y + labelOffset + 7 / t.scale, active });
         else {
           ctx.globalAlpha = highlight ? 1 : .9; ctx.fillStyle = highlight ? "#273448" : "#555B66"; ctx.font = `${size / t.scale}px system-ui`; ctx.textAlign = "center";
-          ctx.fillText(node.label.length > 24 ? node.label.slice(0, 23) + "…" : node.label, node.x, node.y + radius + (size + 5) / t.scale);
+          ctx.fillText(node.label.length > 24 ? node.label.slice(0, 23) + "…" : node.label, node.x, node.y + labelOffset + (size + 5) / t.scale);
         }
       }
     }
@@ -240,8 +336,9 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     visible.current = { nodes, curves, labels: labelHits };
     if (percent.current) percent.current.textContent = Math.round(t.scale * 100) + "%";
     if (host.current) { host.current.dataset.scale = String(t.scale); host.current.dataset.graphTransform = `${t.x},${t.y},${t.scale}`; }
-  }, []);
+  }, [view]);
   const schedule = useCallback(() => { if (!frame.current) frame.current = requestAnimationFrame(draw); }, [draw]);
+  scheduleRef.current = schedule;
   const applyCamera = useCallback(() => {
     const camera = pendingCamera.current, box = screen.current;
     if (!camera || !box.width || !box.height) return;
@@ -249,6 +346,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     pendingCamera.current = undefined;
   }, [opening]);
   useEffect(() => { prepared.current = prepare(scene); schedule(); }, [scene, schedule]);
+  useEffect(() => { imageCache.current.clear(); imageFailed.current.clear(); schedule(); }, [snapshot.memory.id, schedule]);
   useEffect(() => { schedule(); }, [selection, schedule]);
   useEffect(() => {
     const key = snapshot.memory.id + ":" + view;
@@ -296,7 +394,11 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
       const b = label.bounds;
       if (point.x >= b.x && point.x <= b.x + b.width && point.y >= b.y && point.y <= b.y + b.height) return { selection: label.selection, label: label.label };
     }
-    for (const node of visible.current.nodes) if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3)) return node.inert ? { label: node.label } : { selection: node.selection, label: node.label };
+    for (const node of visible.current.nodes) {
+      const visualRadius = node.visual && (view === "tkg" || view === "image") && t.scale >= VISUAL_ZOOM
+        ? (view === "image" ? (node.selection.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity) / t.scale / 2 : 0;
+      if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3, visualRadius)) return node.inert ? { label: node.label } : { selection: node.selection, label: node.label };
+    }
     let best: Curve | null = null, closest = 7 / t.scale;
     for (const curve of visible.current.curves) {
       if (!curve.edge.fact || !overlaps(curve.bounds, { ...point, width: 0, height: 0 }, closest)) continue;
@@ -316,6 +418,14 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
   }
   function pointer(event: React.PointerEvent<HTMLDivElement>) { const box = event.currentTarget.getBoundingClientRect(); return { x: event.clientX - box.left, y: event.clientY - box.top }; }
   function fit(box: Bounds) { transform.current = framing(box); schedule(); }
+  useEffect(() => {
+    if (!selection) { focusedSelection.current = null; focusedView.current = null; pendingFocus.current = null; return; }
+    if (focusedSelection.current === selection && focusedView.current === view) return;
+    const box = focusTarget(scene, prepared.current, selection);
+    if (!box) return;
+    pendingFocus.current = { box, selection, scene };
+    schedule();
+  }, [selection, view, scene, schedule]);
   function locate() {
     if (!selection) return;
     const key = recordKey(selection);
@@ -326,7 +436,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     if (box) fit(box);
   }
 
-  return <div className="relative h-[max(420px,calc(100dvh-310px))] overflow-hidden rounded-xl border border-[#E3DDD4] bg-[#F7F5F1]">
+  return <div className="relative h-[max(420px,calc(100dvh-310px))] overflow-hidden rounded-xl border border-[#E3DDD4] bg-white">
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} className="absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#8EB5EF]"
       style={{ cursor: "grab" }}
       onPointerDown={(event) => { if (event.button !== 0) return; const p = pointer(event); event.currentTarget.setPointerCapture(event.pointerId); drag.current = { ...p, start: { ...transform.current }, moved: false }; }}

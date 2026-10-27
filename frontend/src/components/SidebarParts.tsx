@@ -9,7 +9,7 @@ export function PipelineSection({ steps, idle, children }: { steps: Record<strin
   const id = useId();
   const anyLive = Object.values(steps).some((s) => s.status === "active");
   return (
-    <div className="border-b border-ink-line px-5 py-3">
+    <div className="border-b border-ink-line bg-white px-5 py-3">
       <button type="button" onClick={() => setOpen((value) => !value)} aria-expanded={open} aria-controls={id}
         className="flex w-full items-center justify-between rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
         <span className="flex items-center gap-2 text-[13px] font-medium text-[#1F2023]"><span className="text-[10px] text-mist">{open ? "▾" : "▸"}</span>Retrieval Pipeline</span>

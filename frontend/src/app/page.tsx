@@ -2,12 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, type Page } from "@/components/Sidebar";
-import { MiraRecap, TopTodo, TodoPage } from "@/components/MiraInsights";
+import { KnowledgeNotice, MiraRecap, TodoPage } from "@/components/MiraInsights";
 import { useMiraInsights, type MiraTodo } from "@/lib/use-mira-insights";
 import { ImportPage } from "@/components/ImportPage";
 import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
-import { jobRunning, memoryAsset, memoryGet, memoryPost, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { jobRunning, memoryAsset, memoryGet, memoryPost, type ChatSession, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
+import { createSession, fetchSessionHistory, fetchSessions, historyMessages, requestSessionTitle } from "@/lib/chat-sessions";
 import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
@@ -19,6 +20,11 @@ function nowTime() {
 
 let uid = 100;
 const nextId = () => `m${uid++}`;
+
+function sessionMatches(stored: string | undefined, active: string | null) {
+  if (!stored || !active) return false;
+  return stored === (active === "default" ? "console_chat" : `console_chat:${active}`);
+}
 
 /** The Reader writes "Answer: ..." and an optional "Explanation: ..." paragraph. */
 function explanation(raw?: string) {
@@ -53,17 +59,35 @@ export default function Home() {
   const [dirty, setDirty] = useState(false);
   const [memoryError, setMemoryError] = useState("");
   const [openingId, setOpeningId] = useState<string | null>(null);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [sessionsLoading, setSessionsLoading] = useState(false);
   const selectionVersion = useRef(0);
+  const sessionVersion = useRef(0);
+  const titleRequests = useRef(new Set<string>());
   const currentId = useRef<string | null>(null);
   const awaited = useRef<string | null>(null);
   const answered = useRef<string | null>(null);
   const chatImageUrls = useRef(new Set<string>());
   const releaseChatImages = useCallback(() => { chatImageUrls.current.forEach((url) => URL.revokeObjectURL(url)); chatImageUrls.current.clear(); }, []);
   useEffect(() => releaseChatImages, [releaseChatImages]);
+  const upsertSession = useCallback((session: ChatSession) => {
+    setSessions((old) => [session, ...old.filter((item) => item.id !== session.id)]
+      .sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
+  }, []);
+  const ensureSessionTitle = useCallback(async (memoryId: string, sessionId: string) => {
+    if (titleRequests.current.has(sessionId)) return;
+    titleRequests.current.add(sessionId);
+    const session = await requestSessionTitle(memoryId, sessionId);
+    if (session && currentId.current === memoryId) upsertSession(session);
+  }, [upsertSession]);
   const pipeline = pipelineFromJob(askJob);
   const { baselines } = useBaselines();
   const insights = useMiraInsights(snapshot?.memory.id ?? null, `${snapshot?.revision ?? 0}:${insightsEpoch}`);
   const { updateTodo } = insights;
+  const knowledgeUpdates = (insights.data?.knowledgeUpdates ?? []).filter((item) =>
+    item.status === "pending" && sessionMatches(item.session_id, activeSessionId));
+  const ghostSuggestion = insights.data?.topTodo?.status === "open" ? insights.data.topTodo.prompt : undefined;
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
@@ -85,14 +109,69 @@ export default function Home() {
       // Pending turns do not increment the graph revision, so they need their own refresh signal.
       setInsightsEpoch((value) => value + 1);
       setMessages((old) => [...old, answerMessage(job, job.result?.evidence)]);
+      if (job.session_id) void ensureSessionTitle(job.memory_id, job.session_id);
     }
     if (jobRunning(job)) return;
     awaited.current = null;
     if (job.status === "failed") setMemoryError(job.error || "The question could not be answered.");
-  }, []);
+  }, [ensureSessionTitle]);
+
+  const openChatSession = useCallback(async (memoryId: string, sessionId: string, runningJob: MemoryJob | null = null) => {
+    const version = ++sessionVersion.current;
+    setSessionsLoading(true);
+    setActiveSessionId(sessionId);
+    setMessages([]);
+    setAskJob(null); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null);
+    releaseChatImages();
+    awaited.current = null; answered.current = null;
+    try {
+      const history = await fetchSessionHistory(memoryId, sessionId);
+      if (version !== sessionVersion.current || currentId.current !== memoryId) return;
+      let next = historyMessages(history, memoryId);
+      if (runningJob && runningJob.session_id === sessionId) {
+        if (runningJob.question && !next.some((message) => message.role === "user" && message.text === runningJob.question)) {
+          next = [...next, { id: nextId(), role: "user", text: runningJob.question, time: "", images: [] }];
+        }
+        if (runningJob.result?.answer != null && !next.some((message) => message.role === "agent" && message.text === runningJob.result?.answer)) {
+          next = [...next, answerMessage(runningJob, runningJob.result.evidence)];
+        }
+        setAskJob(runningJob);
+        if (runningJob.result?.evidence && (runningJob.result.answer != null || !jobRunning(runningJob))) setEvidence(runningJob.result.evidence);
+        awaited.current = runningJob.id;
+        answered.current = runningJob.result?.answer != null ? runningJob.id : null;
+      }
+      setMessages(next);
+      if (history.session.title_status === "pending" && next.length) void ensureSessionTitle(memoryId, sessionId);
+    } catch (e) {
+      if (version === sessionVersion.current) setMemoryError(e instanceof Error ? e.message : "Could not load this chat.");
+    } finally {
+      if (version === sessionVersion.current) setSessionsLoading(false);
+    }
+  }, [ensureSessionTitle, releaseChatImages]);
+
+  const loadSessionsForMemory = useCallback(async (memoryId: string, preferred: string | null, runningJob: MemoryJob | null, memoryVersion: number) => {
+    setSessionsLoading(true);
+    try {
+      let items = await fetchSessions(memoryId);
+      if (memoryVersion !== selectionVersion.current || currentId.current !== memoryId) return;
+      if (!items.length) {
+        const created = await createSession(memoryId);
+        if (memoryVersion !== selectionVersion.current || currentId.current !== memoryId) return;
+        items = [created];
+      }
+      setSessions(items);
+      const chosen = (preferred ? items.find((item) => item.id === preferred) : null) ?? items[0];
+      if (chosen) await openChatSession(memoryId, chosen.id, runningJob?.session_id === chosen.id ? runningJob : null);
+    } catch (e) {
+      if (memoryVersion === selectionVersion.current) setMemoryError(e instanceof Error ? e.message : "Could not load chats.");
+    } finally {
+      if (memoryVersion === selectionVersion.current) setSessionsLoading(false);
+    }
+  }, [openChatSession]);
 
   const selectMemory = useCallback(async (memory: SavedMemory | null) => {
     const version = ++selectionVersion.current;
+    ++sessionVersion.current;
     setOpeningId(memory?.id ?? null);
     try {
       const loaded = memory ? await memoryGet<MemorySnapshot>("graph", { memory_id: memory.id }) : null;
@@ -100,18 +179,16 @@ export default function Home() {
       currentId.current = memory?.id ?? null;
       setSnapshot(loaded); setDirty(false); setMemoryError(""); setDraftRequest(null); setInspectedMessage(null);
       releaseChatImages();
-      // A memory opens with an empty conversation; only a question still being answered is shown again.
-      const job = loaded?.memory.job;
+      setSessions([]); setActiveSessionId(null); setMessages([]);
+      setAskJob(null); setEvidence(null);
+      if (!loaded || !memory) return;
+      const job = loaded.memory.job;
       const last = job?.action === "ask" && jobRunning(job) ? job : null;
-      awaited.current = last?.id ?? null;
-      answered.current = last?.result?.answer != null ? last.id : null;
-      setAskJob(last); setEvidence(last?.result?.answer != null ? last.result.evidence ?? null : null);
-      setMessages(last?.question != null ? [{ id: nextId(), role: "user", text: last.question, time: "",
-        images: [] }, ...(last.result?.answer != null ? [answerMessage(last, last.result?.evidence)] : [])] : []);
+      await loadSessionsForMemory(memory.id, last?.session_id ?? null, last, version);
       // Warm the resident model service so the first question does not wait for model loading.
-      if (memory) memoryGet("service", { memory_id: memory.id }).catch(() => {});
+      memoryGet("service", { memory_id: memory.id }).catch(() => {});
     } finally { if (version === selectionVersion.current) setOpeningId(null); }
-  }, [releaseChatImages]);
+  }, [loadSessionsForMemory, releaseChatImages]);
   const refreshMemory = useCallback(async () => {
     const id = currentId.current;
     if (!id) return;
@@ -162,11 +239,16 @@ export default function Home() {
 
   const handleSend = useCallback(
     async (text: string, images: ChatImage[]) => {
-      if (sending || working || dirty) { images.forEach((image) => URL.revokeObjectURL(image.src)); return; }
+      if (sending || working || dirty || sessionsLoading) { images.forEach((image) => URL.revokeObjectURL(image.src)); return; }
       const memory = snapshot?.memory;
       if (!memory) {
         images.forEach((image) => URL.revokeObjectURL(image.src));
         setMemoryError("Open a memory under Import before asking a question.");
+        return;
+      }
+      if (!activeSessionId) {
+        images.forEach((image) => URL.revokeObjectURL(image.src));
+        setMemoryError("This chat is still loading. Try again in a moment.");
         return;
       }
       images.forEach((image) => chatImageUrls.current.add(image.src));
@@ -176,7 +258,12 @@ export default function Home() {
         const form = new FormData();
         form.set("op", "ask"); form.set("memory_id", memory.id); form.set("question", text);
         form.set("date", new Date().toLocaleDateString("en-CA"));
+        form.set("session_id", activeSessionId);
         images.forEach((image) => image.file && form.append("images", image.file, image.name));
+        setSessions((old) => old.map((session) => session.id === activeSessionId
+          ? { ...session, updated_at: new Date().toISOString(),
+              title: session.title_status === "pending" && session.title === "New chat" ? text.trim().slice(0, 60) : session.title }
+          : session).sort((a, b) => b.updated_at.localeCompare(a.updated_at)));
         const job = await memoryPost<MemoryJob>(form);
         awaited.current = job.id;
         receiveJob(job);
@@ -186,15 +273,35 @@ export default function Home() {
       } catch (e) { setMemoryError(e instanceof Error ? e.message : "Could not send the question"); }
       finally { setSending(false); }
     },
-    [sending, working, dirty, snapshot?.memory, receiveJob, updateTodo]
+    [sending, working, dirty, sessionsLoading, snapshot?.memory, activeSessionId, receiveJob, updateTodo]
   );
 
-  /** Clear the conversation; memory layers persist */
-  const handleClear = useCallback(() => {
-    setMessages([]); setDraftRequest(null); adoptedTodo.current = null;
-    releaseChatImages();
-    setAskJob(null); setEvidence(null); setInspectedMessage(null);
-  }, [releaseChatImages]);
+  const newChat = useCallback(async () => {
+    const memory = snapshot?.memory;
+    if (!memory) { setMemoryError("Open a memory under Import before starting a chat."); return; }
+    if (sending || working || dirty || sessionsLoading) return;
+    setSessionsLoading(true); setMemoryError("");
+    try {
+      const created = await createSession(memory.id);
+      if (currentId.current !== memory.id) return;
+      upsertSession(created);
+      ++sessionVersion.current;
+      setActiveSessionId(created.id);
+      setMessages([]); setDraftRequest(null); adoptedTodo.current = null;
+      releaseChatImages();
+      setAskJob(null); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null);
+      setMethod("MIRA-MEM"); setPage("chat");
+    } catch (e) {
+      setMemoryError(e instanceof Error ? e.message : "Could not start a new chat.");
+    } finally { setSessionsLoading(false); }
+  }, [sending, working, dirty, sessionsLoading, snapshot?.memory, upsertSession, releaseChatImages]);
+
+  const selectChatSession = useCallback((sessionId: string) => {
+    const memory = snapshot?.memory;
+    if (!memory || sending || working || dirty || sessionsLoading || sessionId === activeSessionId) return;
+    setMethod("MIRA-MEM"); setPage("chat");
+    void openChatSession(memory.id, sessionId, null);
+  }, [activeSessionId, openChatSession, sending, working, dirty, sessionsLoading, snapshot?.memory]);
 
   const startTodo = (todo: MiraTodo) => {
     if (dirty || sending || working) return;
@@ -213,11 +320,14 @@ export default function Home() {
 
   return (
     <main className="flex h-dvh flex-col overflow-hidden md:flex-row">
-      <NavRail method={method} onMethodChange={changeMethod} page={page} onPage={setPage} locked={dirty} />
+      <NavRail method={method} onMethodChange={changeMethod} page={page} onPage={setPage} locked={dirty}
+        sessions={mira ? sessions : []} activeSessionId={activeSessionId}
+        onSelectSession={selectChatSession} onNewSession={() => void newChat()}
+        sessionsLoading={sessionsLoading} sessionsDisabled={!snapshot || sending || working || dirty || sessionsLoading} />
 
       {/* Chat: the retrieval pipeline and evidence beside the conversation */}
       <div className={`${page === "chat" && available ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
-        <div className="hidden w-[29%] min-w-[340px] max-w-[470px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
+        <div className="hidden w-[26%] min-w-[300px] max-w-[430px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
         {sidebarOpen && (
           <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="Retrieval pipeline and evidence">
             <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
@@ -226,15 +336,18 @@ export default function Home() {
         )}
         <div className={`${mira ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="MIRA-MEM conversation">
           <ChatArea
-            key={snapshot?.memory.id ?? 'sample'}
+            key={`${snapshot?.memory.id ?? 'sample'}:${activeSessionId ?? 'loading'}`}
             messages={messages}
             streamedText=""
-            context={<MiraRecap insights={insights} hasMemory={!!snapshot} hidden={sending || working} />}
-            recommendation={<TopTodo insights={insights} onStart={startTodo} onShowAll={() => setPage("todo")} disabled={sending || working || dirty} />}
+            context={<div className="space-y-3">
+              <KnowledgeNotice updates={knowledgeUpdates} onOpen={() => setPage("todo")} hidden={sending || working} />
+              <MiraRecap insights={insights} hasMemory={!!snapshot} hidden={sending || working} />
+            </div>}
+            suggestion={ghostSuggestion}
             draftRequest={draftRequest}
-            busy={sending || working || dirty}
+            busy={sending || working || dirty || sessionsLoading}
             memoryName={snapshot?.memory.name}
-            statusText={dirty ? "Save or discard your memory edits first" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
+            statusText={dirty ? "Save or discard your memory edits first" : sessionsLoading ? "Loading chats…" : working ? snapshot?.memory.job?.phase : sending ? "Sending…" : undefined}
             updating={updating}
             error={memoryError}
             onHoverEvidence={(id, message) => {
@@ -246,7 +359,8 @@ export default function Home() {
               if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(true);
             }}
             onSend={handleSend}
-            onClear={handleClear}
+            onClear={() => void newChat()}
+            clearLabel="New chat"
             onToggleSidebar={() => setSidebarOpen(true)}
           />
         </div>
@@ -278,7 +392,8 @@ export default function Home() {
 
       {!available && <MethodPlaceholder method={method} />}
 
-      {page === "todo" && mira && <TodoPage insights={insights} hasMemory={!!snapshot} onStart={startTodo} onImport={() => setPage("memory")} disabled={sending || working || dirty} />}
+      {page === "todo" && mira && <TodoPage insights={insights} hasMemory={!!snapshot} onStart={startTodo} onImport={() => setPage("memory")} disabled={sending || working || dirty}
+        onKnowledgeApplied={async () => { await refreshMemory(); setInsightsEpoch((value) => value + 1); }} />}
     </main>
   );
 }
