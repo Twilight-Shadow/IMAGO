@@ -16,12 +16,15 @@ console's answer instead.
 """
 import functools
 import importlib.util
+import json
 import multiprocessing
 import os
 from pathlib import Path
 import sys
 import time
 import traceback
+
+from mira_mem.util import stable_id
 
 from . import services
 from .retrieval_limits import capped_call
@@ -32,6 +35,32 @@ MODEL = "gpt-4.1-mini"                  # routed by MMA to its OpenAI client; th
 PERSONA = ("Is a helpful assistant that answers questions with extreme conciseness.\nIs persistent and tries to find the answerr using "
            "different queries and different search methods. Never uses unnecessary words or repeats the question in the answer. "
            "Always provides the shortest answer possible and tries to utter the fewest words possible.")   # MMA's evaluation persona
+
+
+def core_items(blocks):
+    """The native line-numbered user-data records, excluding agent instructions."""
+    items = []
+    for block in blocks:
+        if block.label not in {"human", "user", "user_profile", "user_preferences"}:
+            continue
+        heading = ""
+        for number, line in enumerate(block.value.splitlines(), 1):
+            if not line.strip():
+                continue
+            if line.strip().endswith(":"):
+                heading = line.strip()
+                continue
+            text = f"{heading}\n{line}" if heading else line
+            items.append({"id": stable_id("core", block.id, text), "kind": "core",
+                          "title": f"Core memory: {block.label}", "text": text, "image": None,
+                          "meta": {"block_id": block.id, "label": block.label, "line": number},
+                          "stage": "lookup-core", "score": None})
+    return items
+
+
+def record_text(entry, fields):
+    """Only fields exposed by MMA's native system-memory or tool renderer."""
+    return json.dumps({field: getattr(entry, field, None) for field in fields}, ensure_ascii=False, default=str)
 
 
 class Memory:
@@ -204,18 +233,20 @@ class Worker:
 
         views = {
             "episodic": (EpisodicMemoryManager, "list_episodic_memory", "Episodic memory",
-                         lambda e: (f"{e.occurred_at:%Y-%m-%d %H:%M}", f"{e.summary}\n{e.details or ''}".strip())),
+                         lambda e: f"{e.occurred_at:%Y-%m-%d %H:%M}",
+                         ("occurred_at", "summary", "tree_path"), ("occurred_at", "event_type", "actor", "summary", "details")),
             "semantic": (SemanticMemoryManager, "list_semantic_items", "Semantic memory",
-                         lambda s: (s.name, f"{s.summary}\n{s.details or ''}".strip())),
+                         lambda s: s.name, ("name", "summary", "tree_path"), ("name", "summary", "details", "source")),
             "resource": (ResourceMemoryManager, "list_resources", "Resource memory",
-                         lambda r: (r.title, f"{r.summary}\n{(r.content or '')[:1500]}".strip())),
+                         lambda r: r.title, ("title", "summary", "resource_type", "tree_path"), ("resource_type", "summary", "content")),
             "procedural": (ProceduralMemoryManager, "list_procedures", "Procedural memory",
-                           lambda p: (p.entry_type, f"{p.summary}\n" + "\n".join(map(str, getattr(p, "steps", None) or [])))),
-            "knowledge": (KnowledgeVaultManager, "list_knowledge", "Knowledge vault", lambda k: (k.caption, k.caption)),
+                           lambda p: p.entry_type, ("entry_type", "summary", "tree_path"), ("entry_type", "summary", "steps")),
+            "knowledge": (KnowledgeVaultManager, "list_knowledge", "Knowledge vault", lambda k: k.caption,
+                          ("caption",), ("entry_type", "source", "sensitivity", "secret_value", "caption")),
         }
         worker = self
 
-        def listing(kind, label, view, original):
+        def listing(kind, label, title, lookup_fields, tool_fields, original):
             def recorded(manager, *args, **kwargs):
                 start = time.perf_counter()
                 trace = worker.trace
@@ -223,27 +254,34 @@ class Worker:
                           else original(manager, *args, **kwargs))
                 query = kwargs.get("query") or ""
                 how = f"{kwargs.get('search_method') or 'recent'}" + (f" on {kwargs['search_field']}" if kwargs.get("search_field") else "")
-                signature = (kind, query, how)
+                phase = "tool" if trace is not None and trace.in_tool else "lookup"
+                signature = (phase, kind, query, how)
                 if trace is not None and signature not in trace.seen:
                     trace.seen.add(signature)
                     # lookup-*: the chat agent's system prompt; tool-*: inside its search_in_memory calls
-                    phase = "tool" if trace.in_tool else "lookup"
                     key = f"{phase}-{kind}{sum(1 for s in trace.stages if s['key'].startswith(f'{phase}-{kind}')) + 1}"
                     trace.stage(key, f"{label} · {how}", start, f"{query or '(most recent)'} → {len(result)} items")
                     for rank, entry in enumerate(result, 1):
                         identifier = f"{kind}-{entry.id}"
-                        if any(item["id"] == identifier for item in trace.items):
+                        previous = next((item for item in trace.items if item["id"] == identifier), None)
+                        if previous is not None and (phase != "tool" or previous["meta"].get("tool_record")):
                             continue
-                        title, text = view(entry)
-                        trace.items.append({"id": identifier, "kind": kind, "title": f"{label}: {title}", "text": text, "image": None,
-                                            "meta": {"confidence": getattr(entry, "confidence", None)}, "stage": key, "score": rank})
+                        fields = tool_fields if phase == "tool" else lookup_fields
+                        item = {"id": identifier, "kind": kind, "title": f"{label}: {title(entry)}",
+                                "text": record_text(entry, fields), "image": None,
+                                "meta": {"confidence": getattr(entry, "confidence", None), "tool_record": phase == "tool"},
+                                "stage": key, "score": rank}
+                        if previous is None:
+                            trace.items.append(item)
+                        else:
+                            previous.update(item)  # A later tool result exposes the complete record.
                 return result
             return recorded
 
-        for kind, (manager, name, label, view) in views.items():
+        for kind, (manager, name, label, title, lookup_fields, tool_fields) in views.items():
             original = getattr(manager, name)
             original = getattr(original, "recorded_original", original)
-            wrapped = listing(kind, label, view, original)
+            wrapped = listing(kind, label, title, lookup_fields, tool_fields, original)
             wrapped.recorded_original = original
             setattr(manager, name, wrapped)
 
@@ -254,6 +292,17 @@ class Worker:
             if worker.trace is not None and agent.agent_state.name == "chat_agent":
                 worker.trace.prompt = result[0][len(raw_system):].strip()
                 worker.trace.keywords = (result[1] or {}).get("key_words")
+                start = time.perf_counter()
+                blocks = [agent.block_manager.get_block_by_id(block.id, actor=agent.user)
+                          for block in agent.agent_state.memory.get_blocks()]
+                existing = {item["id"] for item in worker.trace.items}
+                records = core_items(blocks)
+                for item in records:
+                    if item["id"] not in existing:
+                        worker.trace.items.append(item)
+                        existing.add(item["id"])
+                if not any(stage["key"] == "lookup-core" for stage in worker.trace.stages):
+                    worker.trace.stage("lookup-core", "Core user memory", start, f"{len(records)} records")
             return result
         build.recorded_original = prompt
         Agent.build_system_prompt_with_memories = build
@@ -312,7 +361,8 @@ class Worker:
         del pending[before:]                    # the console offers the exchange itself
         trace.stage("agent", "Chat agent", start, f"keywords: {trace.keywords or '-'}" + (" (MMA returned an error)" if response == "ERROR" else ""))
         context = "\n\n".join(([f"[chat agent system prompt memories]\n{trace.prompt}"] if trace.prompt else []) + trace.searches)
-        return Retrieval(trace.stages, trace.items, context, [])
+        answer = response if isinstance(response, str) and response.strip() and response != "ERROR" else None
+        return Retrieval(trace.stages, trace.items, context, [], answer=answer)
 
     def offer(self, question, answer, images, day, user):
         before = sum(self.counts().values())

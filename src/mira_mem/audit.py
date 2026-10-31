@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 from .util import quote_spans, write_json
 from .speakers import dialogue_message, speaker_name
-from .context import message_text
+from .context import QA_CONTEXT_VERSION, message_text
 from .invariants import fact_support_errors, fact_supported_entity_ids
 
 
@@ -51,9 +51,13 @@ def audit_store(store):
                 lo, hi = m["span"]
                 if original[lo:hi] != m["text"]:
                     errors.append({"kind": "modified_snippet", "turn": current["id"]})
-        for pid in trace["pending_turn_ids"]:
-            if turns[pid]["user"] not in trace["qa_context"] or turns[pid]["assistant"] not in trace["qa_context"]:
-                errors.append({"kind": "missing_pending_qa", "turn": current["id"], "pending": pid})
+        context_version = trace.get("qa_context_version")
+        if context_version is None:  # Historic traces used unconditional cache injection.
+            for pid in trace["pending_turn_ids"]:
+                if turns[pid]["user"] not in trace["qa_context"] or turns[pid]["assistant"] not in trace["qa_context"]:
+                    errors.append({"kind": "missing_pending_qa", "turn": current["id"], "pending": pid})
+        elif context_version != QA_CONTEXT_VERSION:
+            errors.append({"kind": "unknown_qa_context_version", "turn": current["id"]})
         # Only an answered turn with echo_enabled may execute ECHO, and only for the route it requested;
         # without seeds ECHO falls back to the fact branch.
         executed = trace["executed_route"]

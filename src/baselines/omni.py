@@ -8,6 +8,7 @@ The submodule stays unmodified. Omni-SimpleMem builds its own encoders and API c
 Memory settings are Omni-SimpleMem's own Mem-Gallery configuration; every retrieval returns at most TOP_K items.
 """
 import json
+import os
 import sqlite3
 import sys
 import tempfile
@@ -24,6 +25,14 @@ OMNI_SOURCE = ROOT / "third_party/SimpleMem/OmniSimpleMem"
 from .retrieval_limits import TOP_K
 _ORIGINALS = {}
 _OPENING = threading.Lock()
+
+OPEN_SYSTEM = (
+    "You are a helpful assistant with access to the user's memory. "
+    "Answer the question based on the provided context and images. "
+    "This is an open-ended planning or advice request: give a substantial, actionable answer "
+    "rather than a short phrase. Use information supported by the memory context; "
+    "general suggestions are allowed if clearly presented as suggestions."
+)
 
 
 def ensure_importable():
@@ -335,10 +344,22 @@ class Memory:
                              "caption": memory.image_processor.generate_summary(image["path"])} for image in images]
             caption_seconds = round(time.perf_counter() - start, 4)
             query = "\n".join([question] + [f"image_caption: {image['caption']}" for image in query_images]).strip()
-            result = memory.query(query, top_k=TOP_K, auto_expand=True)
+            # Omni's benchmark prompt is a concise QA prompt. For open-ended console
+            # questions this adapter uses the open-ended answer prompt by default;
+            # OMNI_OPEN_PROMPT=0 restores the native concise prompt for audit.
+            if os.environ.get("OMNI_OPEN_PROMPT", "1") != "0":
+                result = memory.query(query, top_k=TOP_K, auto_expand=True)
+                retrieved = result.items
+                context = memory.retriever.format_for_llm(result, include_instructions=False) if result.items else "(no memories found)"
+                answer = self._open_answer(memory, question, context)
+            else:
+                answered = memory.answer(query, top_k=TOP_K, include_sources=True)
+                result = answered.get("retrieval_result") or {}
+                retrieved = result.get("items") or []
+                answer = answered.get("answer")
+                context = ""                     # the native answer already consumed Omni's formatted context
         finally:
             self.trace = None
-        context = memory.retriever.format_for_llm(result, include_instructions=False) if result.items else "(no memories found)"
         # The stage exists even when Omni's query strategy chooses no expansion.
         trace.setdefault("expand", {"seconds": 0, "items": []})
         stages = []
@@ -362,7 +383,7 @@ class Memory:
                 summary = f"{len(record.get('items', []))} memory units"
             stages.append({"key": key, "label": label, "seconds": record["seconds"], "summary": summary})
         items = []
-        for item in result.items:
+        for item in retrieved:
             unit = memory.mau_store.get(item["id"])
             details = item.get("details") or getattr(unit, "details", None) or {}
             details = details if isinstance(details, dict) else {}
@@ -384,7 +405,26 @@ class Memory:
             items.append({"id": item["id"], "kind": modality, "title": item.get("summary") or item["id"],
                           "text": str(details.get("full_text") or details.get("text") or details.get("transcript") or item.get("summary") or ""),
                           "image": image, "meta": tags, "stage": stage, "score": score})
-        return Retrieval(stages, items, context, details={**trace, "query_images": query_images}, reader_question=query, reader_query_images=False)
+        return Retrieval(stages, items, context, details={**trace, "query_images": query_images},
+                         reader_question=query, reader_query_images=False, answer=answer)
+
+    @staticmethod
+    def _open_answer(memory, question, context):
+        client = memory._get_llm_client()
+        prompt = (
+            "Based on these memories:\n\n"
+            f"{context}\n\n"
+            f"Question: {question}\n\n"
+            "Give a complete, useful plan or recommendation grounded in the memories. "
+            "Do not limit the answer to a short phrase; include the practical details needed to act. "
+            "Use the memory context; general suggestions are allowed if clearly presented as suggestions."
+        )
+        response = client.chat.completions.create(
+            model=memory.config.llm.query_model,
+            messages=[{"role": "system", "content": OPEN_SYSTEM},
+                      {"role": "user", "content": prompt}],
+            temperature=0.1)
+        return (response.choices[0].message.content or "").strip()
 
     def offer(self, question, answer, images, day, user):
         """Keep Omni's entropy-triggered ingestion for answered exchanges."""

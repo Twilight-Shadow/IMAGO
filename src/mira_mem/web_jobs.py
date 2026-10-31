@@ -309,15 +309,24 @@ def ask(job, session, updater, identifier, progress):
     found = evidence(trace, graph)
     progress(phase="Generating the answer", stage="answer", result={"evidence": found})
     started = time.perf_counter()
+    preview, last_write = [], [0.0]
+
+    def on_delta(text):
+        preview.append(text)
+        now = time.perf_counter()
+        if now - last_write[0] >= 0.1:
+            last_write[0] = now
+            progress(answer_partial="".join(preview))
+
     answer, trace = memory.answer(current, persist=True, conversational=True,
-                                  evidence_reporting=True)   # reuses the prepared retrieval
+                                  evidence_reporting=True, on_delta=on_delta)   # reuses the prepared retrieval
     found = evidence(trace, graph)
     found["timing"]["reader"] = round(time.perf_counter() - started, 3)
     # The turn joined the open topic cache; a cache it closed is committed by the update thread.
     taken = updater.committing(identifier)
     update = {"committing": closed, "open_cache": sum(t not in taken for t in store.meta("pending", []))}
     progress(result={"answer": answer, "reader_output": trace["reader_output"], "evidence": found, "update": update,
-                     "answer_images": answer_images(answer, trace, current)})
+                     "answer_images": answer_images(answer, trace, current)}, answer_partial="")
 
 
 def answer_images(answer, trace, current):

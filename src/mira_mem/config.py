@@ -15,8 +15,8 @@ class Settings:
     dedup_iou: float = 0.90
     containment: float = 0.90
     parent_area_ratio: float = 1.10
-    fact_k: int = 5
-    visual_k: int = 5
+    fact_k: int = 10
+    visual_k: int = 10
     match_k: int = 5
     match_tau: float = 0.2
     # Legacy settings accepted for existing stores; native exact HSGM ignores both.
@@ -33,6 +33,10 @@ class Settings:
     enable_thinking: bool = False
     text_embedding_model: str = "qwen3.7-text-embedding"
     text_embedding_dim: int = 1024
+    # "split": text API + Long-CLIP-B; "qwen3-vl": one Qwen3-VL embedding space for text and images.
+    embedding_backend: str = "split"
+    vl_embedding_model: str = "models/Qwen3-VL-Embedding-8B"
+    vl_embedding_batch: int = 4
 
     def __post_init__(self):
         if self.cache_tokens <= 0:

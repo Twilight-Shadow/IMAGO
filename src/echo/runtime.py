@@ -58,8 +58,11 @@ class MemoryIndex:
 
 
 class EchoBackground:
-    def __init__(self, directory, clip, device=None):
+    def __init__(self, directory, clip, device=None, image_encoder=None):
         self.device = torch.device(device or ("cuda" if torch.cuda.is_available() else "cpu"))
+        # Optional Long-CLIP encoder for memories whose stored image vectors live in another space
+        # (e.g. Qwen3-VL). ECHO's trained graph and query-image seeds stay in Long-CLIP space.
+        self.image_encoder = image_encoder
         self.model, self.config, self.version = load_checkpoint(directory, self.device)
         if clip.version != self.config["clip"]:
             raise ValueError(f"ECHO was trained on {self.config['clip']} features, not {clip.version}")
@@ -74,7 +77,15 @@ class EchoBackground:
 
     def index(self, store, graph):
         if self._index is None or self._store is not store or self._revision != store.revision:
-            self._index = MemoryIndex(build(store_records(store, graph)), self.clip, self.config)
+            records = store_records(store, graph)
+            if self.image_encoder is not None:
+                for image in records["image"].values():
+                    if image.get("path") and image.get("vector") is not None:
+                        image["vector"] = self.image_encoder([image["path"]])[0]
+                    for crop in image.get("crops", []):
+                        if crop.get("path") and crop.get("vector") is not None:
+                            crop["vector"] = self.image_encoder([crop["path"]])[0]
+            self._index = MemoryIndex(build(records), self.clip, self.config)
             self._store, self._revision = store, store.revision
         return self._index
 
@@ -103,9 +114,15 @@ class EchoBackground:
         result = {"model": self.version, "revision": store.revision}
         idx = self.index(store, graph)
         g = idx.g
-        query_images = [d for a in current.get("user_images", [])
-                        if (d := store.get("image_cache", a["id"]) or store.get("query_image", a["id"]))
-                        and d.get("vector") is not None]
+        query_images = []
+        for a in current.get("user_images", []):
+            if self.image_encoder is not None and a.get("path"):
+                query_images.append({"id": a["id"], "caption": (a.get("caption") or ""),
+                                     "vector": self.image_encoder([a["path"]])[0]})
+                continue
+            d = store.get("image_cache", a["id"]) or store.get("query_image", a["id"])
+            if d and d.get("vector") is not None:
+                query_images.append(d)
         seeds, hyps, visual = self.seeds(idx, match, query_images)
         if not seeds:
             return {**result, "status": "no_seeds", "seconds": round(time.perf_counter() - start, 3)}

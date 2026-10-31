@@ -83,12 +83,7 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
 
   function choose(next: File | null) {
     if (!next || inFlight.current) return;
-    setError(""); setReady(false); setCopyDone(false); setServicesReady(0); setElapsed(0); setFile(null);
-    if (next.name.toLowerCase() !== ARCHIVE_NAME.toLowerCase()) {
-      setError(`Choose the prepared memory ZIP from your local Demo folder.`); return;
-    }
-    if (next.size < 4) { setError("This archive is empty. Choose the prepared memory ZIP."); return; }
-    setFile(next);
+    setError(""); setReady(false); setCopyDone(false); setServicesReady(0); setElapsed(0); setFile(next);
   }
 
   async function importFile() {
@@ -97,11 +92,6 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
     const version = ++run.current;
     setBusy(true); setError(""); setReady(false); setCopyDone(false); setServicesReady(0); setElapsed(0);
     try {
-      // Inspect only the local ZIP signature. No archive content leaves the browser.
-      const signature = new Uint8Array(await file.slice(0, 4).arrayBuffer());
-      if (signature[0] !== 0x50 || signature[1] !== 0x4b || signature[2] !== 0x03 || signature[3] !== 0x04) {
-        throw new Error("This file is not a valid memory ZIP archive.");
-      }
       if (version !== run.current) return;
       timeline.current = createTimeline();
       const duration = timeline.current[timeline.current.length - 1].end;
@@ -113,7 +103,7 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
       });
       // Start opening on the server immediately, in parallel with the presentation.
       const openMemory = async () => {
-        const demo = await memoryPost<DemoMemory>({ op: "demo-open", archive_name: file.name });
+        const demo = await memoryPost<DemoMemory>({ op: "demo-open", archive_name: ARCHIVE_NAME });
         if (version !== run.current) return;
         if (!demo.mira || !demo.baselines || methods.some(([, baseline]) => !demo.baselines[baseline.method])) {
           throw new Error("The current memory is not ready for every method. Please try again.");
@@ -171,9 +161,9 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
           <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-paper-line bg-white text-[#71717A]">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-5 w-5" aria-hidden><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" /><path d="M14 3v5h5M12 11v6m-3-3 3-3 3 3" /></svg>
           </span>
-          <span className="mt-4 break-all text-[13px] font-medium text-[#3F3F46]">{file ? "Current memory" : "Choose a memory ZIP"}</span>
-          <span className="mt-1.5 text-[12px] text-[#71717A]">{file ? "Archive selected" : "Drop your archive here, or browse your files"}</span>
-          <input type="file" className="sr-only" aria-label="Chat history file" accept=".zip" disabled={locked} onChange={(e) => { choose(e.target.files?.[0] ?? null); e.target.value = ""; }} />
+          <span className="mt-4 break-all text-[13px] font-medium text-[#3F3F46]">{file ? "File selected" : "Choose a file"}</span>
+          <span className="mt-1.5 text-[12px] text-[#71717A]">{file ? file.name : "Drop a file here, or browse your files"}</span>
+          <input type="file" className="sr-only" aria-label="Chat history file" disabled={locked} onChange={(e) => { choose(e.target.files?.[0] ?? null); e.target.value = ""; }} />
         </label>
         {!ready && <div className="mt-5 flex justify-end">
           <button type="button" disabled={!file || locked} onClick={() => void importFile()}

@@ -1,4 +1,4 @@
-"""Shared per-search result budget; multi-search evidence and raw provenance can be larger."""
+"""The one shared baseline setting: how many results each native search may return."""
 import inspect
 
 TOP_K = 5

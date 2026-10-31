@@ -13,7 +13,7 @@ export function ChatArea({
   onClear,
   onToggleSidebar,
   memoryName, statusText, error, updating,
-  agentName = "Mira", allowImages = true, headerNote, context, suggestion, draftRequest,
+  agentName = "Mira", allowImages = true, inlineImageIds = false, headerNote, context, suggestion, draftRequest,
   clearLabel = "Clear",
 }: {
   context?: React.ReactNode;
@@ -22,6 +22,8 @@ export function ChatArea({
   updating?: boolean;
   agentName?: string;
   allowImages?: boolean;
+  /** MIRA replies turn remembered image IDs into inline Image #N links */
+  inlineImageIds?: boolean;
   headerNote?: string;
   messages: ChatMessage[];
   streamedText: string;
@@ -181,9 +183,19 @@ export function ChatArea({
                 onHoverEvidence={(id) => onHoverEvidence(id, m)}
                 onInspectEvidence={onInspectEvidence ? (id) => onInspectEvidence(m, id) : undefined}
                 agentName={agentName}
+                inlineImageIds={inlineImageIds}
               />
             ))}
-            {busy && messages[messages.length - 1]?.role === "user" && (
+            {streamedText ? (
+              <MessageBubble
+                key="streaming"
+                message={{ id: "streaming", role: "agent", text: "", time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), streaming: true }}
+                streamedText={streamedText}
+                onHoverEvidence={() => {}}
+                agentName={agentName}
+                inlineImageIds={inlineImageIds}
+              />
+            ) : busy && messages[messages.length - 1]?.role === "user" && (
               <div className="flex items-start gap-2.5">
                 <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
                   {agentName.slice(0, 1)}

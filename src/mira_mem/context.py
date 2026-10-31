@@ -4,6 +4,8 @@ import re
 from .util import estimate_tokens, stable_id
 from .speakers import speaker_name, dialogue_message
 
+QA_CONTEXT_VERSION = "retrieved-sources-only-v1"
+
 
 def make_snippet(turn, settings=None, evidence=None, images=None):
     messages = [{**dialogue_message(turn, role),
@@ -15,9 +17,21 @@ def make_snippet(turn, settings=None, evidence=None, images=None):
             "images": turn.get("image_views", []) if images is None else images}
 
 
-def snippet_text(snippet):
-    return "\n".join([f"ORIGINAL TURN {snippet['turn_id']} DATE {snippet['date']}"] +
-                     [message_text(m, []) for m in snippet["messages"]])
+def snippet_text(snippet, counter=None):
+    """Read-only background text. With a counter, sentences get [BG_###] ids that are visibly
+    different from the [TEXT_###] ids of the current interactions, so a model cannot mistake
+    background sentences for extractable text and continue the TEXT numbering."""
+    lines = [f"ORIGINAL TURN {snippet['turn_id']} DATE {snippet['date']}"]
+    for message in snippet["messages"]:
+        label = message.get("speaker") or f"{message['role'].upper()} ({message['id']})"
+        if counter is None:
+            lines.append(f"{label}: {message['text']}")
+            continue
+        lines.append(f"{label}:")
+        for part in re.finditer(r"\S.*?(?:[.!?](?=\s|$)|$)", message["text"], re.S):
+            counter[0] += 1
+            lines.append(f"[BG_{counter[0]:03d}] {part.group()}")
+    return "\n".join(lines)
 
 
 def image_text(view):
@@ -112,6 +126,7 @@ def render_extraction(turns, traces, store, settings):
     histories, image_registry, allowed = {}, {}, {}
     manifest = {"history_definitions": {}, "image_definitions": {}, "dropped_background": [],
                 "history_tokens": 0, "target_turns": [t["id"] for t in turns], "quote_sources": {}}
+    background_ids = [0]
     target_ids, preceding = {t["id"] for t in turns}, set()
     blocks = [f"SCENARIO {store.scenario}\nCURRENT INTERACTIONS (chronological):"]
 
@@ -127,7 +142,9 @@ def render_extraction(turns, traces, store, settings):
         tid = turn["id"]
         block = [f"\nINTERACTION {tid} DATE {turn['date']}"]
         for role in ("user", "assistant"):
-            block.append(f"{speaker_name(turn, role)}: (message_id={tid}:{role}; turn_id={tid})")
+            # No message/turn ids here: the only citation the extractor may use is the
+            # [TEXT_###] label printed below on each sentence.
+            block.append(f"{speaker_name(turn, role)}:")
             for part in re.finditer(r"\S.*?(?:[.!?](?=\s|$)|$)", turn[role], re.S):
                 qid = f"TEXT_{len(manifest['quote_sources']) + 1:03d}"
                 manifest["quote_sources"][qid] = {"source_turn_id": tid,
@@ -160,7 +177,7 @@ def render_extraction(turns, traces, store, settings):
                     ref = f"H{len(histories) + 1:04d}"
                     histories[sid] = {"ref": ref, "at_turn": tid}
                     manifest["history_definitions"][ref] = {"snippet_id": sid, "at_turn": tid}
-                    text = snippet_text(snippet)
+                    text = snippet_text(snippet, background_ids)
                     manifest["history_tokens"] += estimate_tokens(text)
                     block.append(f"{ref} [FULL]\n{text}")
             for view in snippet.get("images", []):
@@ -184,17 +201,15 @@ def render_extraction(turns, traces, store, settings):
 
 
 def qa_parts(current, trace, pending, current_images=None):
-    """No generated facts, captions, episodes or graph associations reach Reader."""
+    """Retrieved originals and current input, with no unconditional interaction-cache injection.
+
+    `pending` remains accepted for callers, but only retrieval can select a historical
+    interaction or image for the Reader. A retrieved pending turn keeps its source evidence.
+    """
     parts, placed = [], set()
     echo = trace.get("echo") or {}
     selected = {a["id"]: a for a in trace.get("retrieved_images", []) + echo.get("images", [])}
-    all_pending = {p["id"]: p for p in pending}
-    interactions = {s["turn_id"]: s for s in trace.get("background", [])
-                    if s["turn_id"] not in all_pending}
-    for turn in pending:
-        interactions[turn["id"]] = make_snippet(turn)
-        for attachment in turn["user_images"] + turn["assistant_images"]:
-            selected[attachment["id"]] = attachment
+    interactions = {s["turn_id"]: s for s in trace.get("background", [])}
     # ECHO turns keep their evidence type: a separate section, never repeating an interaction above.
     related = [s for s in echo.get("background", []) if s["turn_id"] not in interactions]
 
@@ -228,6 +243,9 @@ def qa_parts(current, trace, pending, current_images=None):
     dialogue(interactions.values())
     if set(selected) - placed:
         raise ValueError(f"Retrieved images lack provenance interactions: {sorted(set(selected) - placed)}")
+    if trace.get("confirmed_corrections"):
+        from .corrections import correction_part
+        parts.append(correction_part(trace["confirmed_corrections"]))
     text("\n" + interaction_header(current, current=True))
     text(message_text(dialogue_message(current, "user"),
                       current['user_images']))

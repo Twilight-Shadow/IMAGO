@@ -94,6 +94,7 @@ export function useBaseline(method: string) {
     const memoryId = current.current;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     async function poll() {
+      let delay = 300;
       try {
         const latest = await baselineGet<BaselineJob | null>(method, "job", { memory_id: memoryId });
         if (stopped || current.current !== memoryId || !latest || latest.id !== jobId) return;
@@ -109,8 +110,9 @@ export function useBaseline(method: string) {
           return;
         }
         setJob(latest);
+        if (latest.answer_partial) delay = 150;
       } catch { /* retry */ }
-      if (!stopped) timer = setTimeout(poll, 1200);
+      if (!stopped) timer = setTimeout(poll, delay);
     }
     timer = setTimeout(poll, 800);
     return () => { stopped = true; clearTimeout(timer); };

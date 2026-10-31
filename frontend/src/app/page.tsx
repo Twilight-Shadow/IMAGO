@@ -35,10 +35,15 @@ function explanation(raw?: string) {
 
 function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessage {
   const notes = buildNotes(evidence ?? null);
-  return { id: nextId(), role: "agent", time: nowTime(), text: job.result?.answer ?? "", detail: evidence?.factual.blocks ? undefined : explanation(job.result?.reader_output),
+  const answer = job.result?.answer ?? "";
+  // A reply can also name the question's own uploads; map those IDs to the image it shows.
+  const cited = [...(job.result?.answer_images ?? []), ...(job.images ?? []).filter((image) => answer.toLowerCase().includes(image.id.toLowerCase()))];
+  const images = cited.filter((image, index) => cited.findIndex((item) => item.id === image.id) === index)
+    .map((image) => ({ id: image.id, name: image.id, src: memoryAsset(job.memory_id, image.id) }));
+  return { id: nextId(), role: "agent", time: nowTime(), text: answer, detail: evidence?.factual.blocks ? undefined : explanation(job.result?.reader_output),
     retrievalEvidence: evidence, evidenceJobId: job.id,
     evidenceIds: [...notes.factual.filter((note) => note.used), ...notes.background].map((note) => note.id),
-    images: (job.result?.answer_images ?? []).map((image) => ({ id: image.id, name: image.id, src: memoryAsset(job.memory_id, image.id) })) };
+    images };
 }
 
 export default function Home() {
@@ -65,6 +70,8 @@ export default function Home() {
   const selectionVersion = useRef(0);
   const sessionVersion = useRef(0);
   const titleRequests = useRef(new Set<string>());
+  const startingTodo = useRef(false);
+  const jobPollMs = useRef(1500);
   const currentId = useRef<string | null>(null);
   const awaited = useRef<string | null>(null);
   const answered = useRef<string | null>(null);
@@ -100,6 +107,7 @@ export default function Home() {
     setSnapshot((old) => old && old.memory.id === job.memory_id ? { ...old, memory: { ...old.memory, job } } : old);
     if (job.action !== "ask" || job.id !== awaited.current) return;
     setAskJob(job);
+    jobPollMs.current = job.result?.answer != null ? 1500 : job.answer_partial ? 150 : 300;
     // Evidence appears with the answer: the Reader's report moves the cards it used to the top.
     if (job.result?.evidence && (job.result.answer != null || !jobRunning(job))) setEvidence(job.result.evidence);
     // Show the answer as soon as the Reader returns; committing the exchange to memory continues after it.
@@ -231,7 +239,7 @@ export default function Home() {
           return;
         }
       } catch (e) { if (!stopped) setMemoryError(e instanceof Error ? e.message : "Could not refresh progress. Retrying…"); }
-      if (!stopped) timer = setTimeout(poll, 1500);
+      if (!stopped) timer = setTimeout(poll, jobPollMs.current);
     }
     poll();
     return () => { stopped = true; clearTimeout(timer); };
@@ -298,17 +306,37 @@ export default function Home() {
 
   const selectChatSession = useCallback((sessionId: string) => {
     const memory = snapshot?.memory;
-    if (!memory || sending || working || dirty || sessionsLoading || sessionId === activeSessionId) return;
+    if (!memory || sending || working || dirty || sessionsLoading) return;
     setMethod("MIRA-MEM"); setPage("chat");
+    if (sessionId === activeSessionId) return;
     void openChatSession(memory.id, sessionId, null);
   }, [activeSessionId, openChatSession, sending, working, dirty, sessionsLoading, snapshot?.memory]);
 
-  const startTodo = (todo: MiraTodo) => {
-    if (dirty || sending || working) return;
-    setMethod("MIRA-MEM"); setPage("chat");
-    adoptedTodo.current = todo;
-    setDraftRequest({ id: Date.now(), text: todo.prompt || todo.title });
-  };
+  const startTodo = useCallback(async (todo: MiraTodo) => {
+    const memory = snapshot?.memory;
+    if (!memory) { setMemoryError("Open a memory under Import before starting a chat."); return; }
+    if (dirty || sending || working || sessionsLoading || startingTodo.current) return;
+    startingTodo.current = true;
+    setSessionsLoading(true); setMemoryError("");
+    try {
+      const created = await createSession(memory.id, todo.title);
+      if (currentId.current !== memory.id) return;
+      upsertSession(created);
+      ++sessionVersion.current;
+      setActiveSessionId(created.id);
+      setMessages([]);
+      adoptedTodo.current = todo;
+      setDraftRequest({ id: Date.now(), text: todo.prompt || todo.title });
+      releaseChatImages();
+      setAskJob(null); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null);
+      setMethod("MIRA-MEM"); setPage("chat");
+    } catch (e) {
+      setMemoryError(e instanceof Error ? e.message : "Could not start a chat for this suggestion.");
+    } finally {
+      startingTodo.current = false;
+      setSessionsLoading(false);
+    }
+  }, [dirty, sending, working, sessionsLoading, snapshot?.memory, upsertSession, releaseChatImages]);
 
   const mira = method === "MIRA-MEM";
   const baseline = baselines[method] ?? null;
@@ -338,7 +366,8 @@ export default function Home() {
           <ChatArea
             key={`${snapshot?.memory.id ?? 'sample'}:${activeSessionId ?? 'loading'}`}
             messages={messages}
-            streamedText=""
+            inlineImageIds
+            streamedText={askJob && jobRunning(askJob) && askJob.result?.answer == null ? askJob.answer_partial ?? "" : ""}
             context={<div className="space-y-3">
               <KnowledgeNotice updates={knowledgeUpdates} onOpen={() => setPage("todo")} hidden={sending || working} />
               <MiraRecap insights={insights} hasMemory={!!snapshot} hidden={sending || working} />
@@ -369,7 +398,7 @@ export default function Home() {
             key={method}
             agentName={method}
             messages={baseline.messages}
-            streamedText=""
+            streamedText={baseline.busy && baseline.job?.result?.answer == null ? baseline.job?.answer_partial ?? "" : ""}
             busy={baseline.busy}
             memoryName={baseline.memory?.name}
             statusText={baseline.status}
@@ -392,7 +421,7 @@ export default function Home() {
 
       {!available && <MethodPlaceholder method={method} />}
 
-      {page === "todo" && mira && <TodoPage insights={insights} hasMemory={!!snapshot} onStart={startTodo} onImport={() => setPage("memory")} disabled={sending || working || dirty}
+      {page === "todo" && mira && <TodoPage insights={insights} hasMemory={!!snapshot} onStart={startTodo} onImport={() => setPage("memory")} disabled={sending || working || dirty || sessionsLoading}
         onKnowledgeApplied={async () => { await refreshMemory(); setInsightsEpoch((value) => value + 1); }} />}
     </main>
   );

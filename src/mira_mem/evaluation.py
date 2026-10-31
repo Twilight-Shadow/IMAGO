@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from .dataset import load_scenario, check_replay_prefix
 from .metrics import aggregate, score_answer
-from .prompts import READER, PLANNER
+from .prompts import EVAL_READER, PLANNER
 from .util import stable_id, write_json
 from .matching import MATCHER_VERSION
 from .answers import ANSWER_PROTOCOL
@@ -36,7 +36,7 @@ def evaluate_scenario(memory, dataset_root, progress=None):
                 "retrieval_version": RETRIEVAL_VERSION, "speakers": turns[-1].get("speakers"),
                 "metric_source": UPSTREAM_METRICS,
                 "metrics": "Macro mean per-question Porter-stemmed token F1 and normalized sentence BLEU-1 (NLTK method1); scale 0..1.",
-                "reader_prompt": READER, "planner_prompt": PLANNER,
+                "reader_prompt": EVAL_READER, "planner_prompt": PLANNER,
                 "matcher": MATCHER_VERSION, "answer_protocol": ANSWER_PROTOCOL,
                 "settings": memory.settings.to_dict() if hasattr(memory, "settings") else store.meta("settings", {})}
     if echo:
@@ -45,7 +45,7 @@ def evaluate_scenario(memory, dataset_root, progress=None):
     failures = 0
     for number, qa in enumerate(questions, 1):
         # Prepare inputs before reading the reference answer or clue annotations.
-        qid = stable_id("eval_raw_v2", store.scenario, number, qa["question"], before, READER, PLANNER,
+        qid = stable_id("eval_raw_v2", store.scenario, number, qa["question"], before, EVAL_READER, PLANNER,
                          MATCHER_VERSION, ANSWER_PROTOCOL, RETRIEVAL_VERSION, manifest["speakers"], manifest["settings"],
                          getattr(getattr(memory, "gateway", None), "model", None),
                          getattr(getattr(memory, "gateway", None), "url", None),
@@ -69,7 +69,7 @@ def evaluate_scenario(memory, dataset_root, progress=None):
             prediction = cached
         else:
             try:
-                answer, trace = memory.answer(current, persist=False)
+                answer, trace = memory.answer(current, persist=False, reader_prompt=EVAL_READER)
                 prediction = {"id": qid, "number": number, "question": qa["question"],
                               "prediction": answer, "status": "ok", "trace": trace}
                 failures = 0

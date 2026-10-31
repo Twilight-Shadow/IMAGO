@@ -1,20 +1,96 @@
 "use client";
 
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { ChatMessage, type ChatImage } from "@/lib/mock";
 import { ImageLightbox, type PreviewImage } from "./ImageLightbox";
 
-/** Basic Markdown of a reply: paragraphs, bullet/numbered lists, headings and **bold**. React elements only; no HTML is interpreted. */
-function inline(text: string) {
-  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) => part.length > 4 && part.startsWith("**") && part.endsWith("**") ? <strong key={i} className="font-semibold">{part.slice(2, -2)}</strong> : part);
+type ImageLinks = {
+  pattern: RegExp;
+  byForm: Map<string, ChatImage>;
+  numbers: Map<string, number>;
+  matched: Set<string>;
+};
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-function Rich({ text }: { text: string }) {
+/** Blue inline "Image #N" mentions for the remembered images a reply cites, numbered in order of appearance. */
+function imageLinks(text: string, images: ChatImage[]): ImageLinks | null {
+  if (!images.length) return null;
+  const tails = new Map<string, number>();
+  for (const image of images) {
+    const tail = image.id.includes(":") ? image.id.slice(image.id.lastIndexOf(":") + 1) : null;
+    if (tail) tails.set(tail.toLowerCase(), (tails.get(tail.toLowerCase()) ?? 0) + 1);
+  }
+  const byForm = new Map<string, ChatImage>();
+  for (const image of images) {
+    byForm.set(image.id.toLowerCase(), image);
+    const tail = image.id.includes(":") ? image.id.slice(image.id.lastIndexOf(":") + 1) : null;
+    // The Reader may drop a session prefix when only one shown image has that suffix.
+    if (tail && tails.get(tail.toLowerCase()) === 1) byForm.set(tail.toLowerCase(), image);
+  }
+  if (!byForm.size) return null;
+  const pattern = new RegExp(
+    `(?<![\\w:])(${[...byForm.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})(?!\\w)`,
+    "gi",
+  );
+  const numbers = new Map<string, number>();
+  const matched = new Set<string>();
+  let next = 1;
+  for (const match of text.matchAll(pattern)) {
+    const image = byForm.get(match[1].toLowerCase());
+    if (!image) continue;
+    matched.add(image.id);
+    if (!numbers.has(image.id)) numbers.set(image.id, next++);
+  }
+  for (const image of images) if (!numbers.has(image.id)) numbers.set(image.id, next++);
+  return { pattern, byForm, numbers, matched };
+}
+
+function ImageMention({ image, number, onOpen }: { image: ChatImage; number: number; onOpen: (image: PreviewImage) => void }) {
+  return (
+    <button
+      type="button"
+      onClick={() => onOpen({ src: image.src, caption: `Image #${number}` })}
+      aria-label={`View Image #${number}`}
+      className="rounded px-0.5 font-medium text-[#2563EB] underline-offset-2 hover:bg-blue-50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/60"
+    >
+      Image #{number}
+    </button>
+  );
+}
+
+function renderInline(text: string, links: ImageLinks | null, onOpen: (image: PreviewImage) => void): React.ReactNode {
+  if (!links) return text;
+  const parts: React.ReactNode[] = [];
+  let last = 0;
+  for (const match of text.matchAll(links.pattern)) {
+    const image = links.byForm.get(match[1].toLowerCase());
+    const number = image ? links.numbers.get(image.id) : undefined;
+    if (!image || !number || match.index == null) continue;
+    if (match.index > last) parts.push(text.slice(last, match.index));
+    parts.push(<ImageMention key={`${image.id}-${match.index}`} image={image} number={number} onOpen={onOpen} />);
+    last = match.index + match[0].length;
+  }
+  if (!parts.length) return text;
+  parts.push(text.slice(last));
+  return parts;
+}
+
+/** Basic Markdown of a reply: paragraphs, bullet/numbered lists, headings and **bold**. React elements only; no HTML is interpreted. */
+function inline(text: string, links: ImageLinks | null, onOpen: (image: PreviewImage) => void) {
+  return text.split(/(\*\*[^*]+\*\*)/g).map((part, i) => part.length > 4 && part.startsWith("**") && part.endsWith("**")
+    ? <strong key={i} className="font-semibold">{renderInline(part.slice(2, -2), links, onOpen)}</strong>
+    : <Fragment key={i}>{renderInline(part, links, onOpen)}</Fragment>);
+}
+
+function Rich({ text, links, onOpen }: { text: string; links: ImageLinks | null; onOpen: (image: PreviewImage) => void }) {
   const blocks: React.ReactNode[] = [];
   let list: { ordered: boolean; items: string[] } | null = null;
   const flush = () => {
     if (!list) return;
-    const items = list.items.map((item, i) => <li key={i}>{inline(item)}</li>);
+    const items = list.items.map((item, i) => <li key={i}>{inline(item, links, onOpen)}</li>);
     blocks.push(list.ordered ? <ol key={blocks.length} className="list-decimal space-y-1 pl-5">{items}</ol> : <ul key={blocks.length} className="list-disc space-y-1 pl-5">{items}</ul>);
     list = null;
   };
@@ -29,8 +105,8 @@ function Rich({ text }: { text: string }) {
     }
     flush();
     const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
-    if (heading) blocks.push(<p key={blocks.length} className="font-semibold">{inline(heading[1])}</p>);
-    else if (line.trim()) blocks.push(<p key={blocks.length}>{inline(line)}</p>);
+    if (heading) blocks.push(<p key={blocks.length} className="font-semibold">{inline(heading[1], links, onOpen)}</p>);
+    else if (line.trim()) blocks.push(<p key={blocks.length}>{inline(line, links, onOpen)}</p>);
   }
   flush();
   return <div className="space-y-2">{blocks}</div>;
@@ -120,13 +196,15 @@ export function MessageBubble({
   message,
   streamedText,
   onHoverEvidence, onInspectEvidence,
-  agentName = "Mira",
+  agentName = "Mira", inlineImageIds = false,
 }: {
   message: ChatMessage;
   streamedText?: string;
   onHoverEvidence: (id: string | null) => void;
   onInspectEvidence?: (id: string) => void;
   agentName?: string;
+  /** Replace image IDs in the reply text with blue Image #N links (MIRA only) */
+  inlineImageIds?: boolean;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   if (message.role === "user") {
@@ -153,15 +231,25 @@ export function MessageBubble({
   }
 
   const text = message.streaming ? streamedText ?? "" : message.text;
+  const links = inlineImageIds && !message.streaming ? imageLinks(text, message.images ?? []) : null;
+  const unmatched = links ? (message.images ?? []).filter((image) => !links.matched.has(image.id)) : [];
   return (
     <div className="msg-enter flex flex-col items-start">
       <div className="flex w-full min-w-0 items-start gap-2.5">
         <AgentAvatar initial={agentName.slice(0, 1)} />
         <div className="min-w-0 max-w-[76%]">
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
-            {message.streaming ? text : <Rich text={text} />}
+            {message.streaming ? text : <Rich text={text} links={links} onOpen={setPreview} />}
             {message.streaming && <span className="stream-caret" aria-hidden />}
-            {!message.streaming && !!message.images?.length && <AnswerImages images={message.images} onOpen={setPreview} />}
+            {!message.streaming && links && unmatched.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {unmatched.map((image) => {
+                  const number = links.numbers.get(image.id);
+                  return number ? <ImageMention key={image.id} image={image} number={number} onOpen={setPreview} /> : null;
+                })}
+              </div>
+            )}
+            {!message.streaming && !inlineImageIds && !!message.images?.length && <AnswerImages images={message.images} onOpen={setPreview} />}
             {!message.streaming && message.detail && <p className="mt-2 whitespace-pre-line border-t border-paper-line pt-2 text-[12px] leading-relaxed text-[#6B6F7A]">{message.detail}</p>}
             {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
               <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} onInspect={onInspectEvidence} />

@@ -119,10 +119,12 @@ def list_sessions(directory):
     return [_public(row) for row in sorted(rows, key=lambda row: row.get("updated_at", ""), reverse=True)]
 
 
-def create_session(directory):
+def create_session(directory, title=None):
     now = _now()
-    row = {"id": uuid.uuid4().hex, "title": "New chat", "title_status": "pending",
-           "created_at": now, "updated_at": now, "fallback_title": "New chat"}
+    manual = isinstance(title, str) and bool(title.strip())
+    label = _hint(title) if manual else "New chat"
+    row = {"id": uuid.uuid4().hex, "title": label, "title_status": "ready" if manual else "pending",
+           "created_at": now, "updated_at": now, "fallback_title": label}
     with _lock(directory):
         data = _load(directory)
         data["sessions"].append(row)

@@ -23,6 +23,7 @@ export type BaselineJob = {
   id: string; memory_id: string; action: "ingest" | "ask"; status: "queued" | "running" | "completed" | "failed";
   phase: string; completed: number; total: number; error?: string; question?: string;
   stage?: "retrieval" | "answer" | "update";
+  answer_partial?: string;
   result?: { answer?: string; evidence?: BaselineRun };
 };
 export type BaselineMemory = {

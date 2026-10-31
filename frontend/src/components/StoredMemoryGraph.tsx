@@ -268,7 +268,8 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     }
     ctx.setLineDash([]);
     const nodeLabels: { node: SceneNode; y: number; active: boolean }[] = [];
-    const nodes = current.nodes.filter((n) => overlaps({ x: n.x, y: n.y, width: 0, height: 0 }, viewport, 75 / t.scale)), occupied = new Set<string>();
+    const nodes = current.nodes.filter((n) => overlaps({ x: n.x, y: n.y, width: 0, height: 0 }, viewport, 75 / t.scale))
+      .sort((a, b) => Number(recordKey(a.selection) === selectedKey) - Number(recordKey(b.selection) === selectedKey)), occupied = new Set<string>();
     for (const node of nodes) {
       const key = recordKey(node.selection), active = key === selectedKey, highlight = related.has(key);
       ctx.globalAlpha = selected && !highlight ? .45 : 1;
@@ -394,7 +395,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
       const b = label.bounds;
       if (point.x >= b.x && point.x <= b.x + b.width && point.y >= b.y && point.y <= b.y + b.height) return { selection: label.selection, label: label.label };
     }
-    for (const node of visible.current.nodes) {
+    for (const node of [...visible.current.nodes].reverse()) {
       const visualRadius = node.visual && (view === "tkg" || view === "image") && t.scale >= VISUAL_ZOOM
         ? (view === "image" ? (node.selection.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity) / t.scale / 2 : 0;
       if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3, visualRadius)) return node.inert ? { label: node.label } : { selection: node.selection, label: node.label };

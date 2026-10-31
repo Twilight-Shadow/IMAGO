@@ -79,21 +79,32 @@ def main():
     torch.set_num_threads(4)
     if torch.cuda.device_count() != 1:
         raise SystemExit("GPU isolation failed.")
+    embedding_label = ("qwen3-vl-embedding-8b text+image" if settings.embedding_backend == "qwen3-vl"
+                       else settings.text_embedding_model + " text + Long-CLIP-B visual")
     store.set_meta("runtime", {**store.meta("runtime", {}), "gpu": gpu, "pid": os.getpid(),
-                              "embedding": settings.text_embedding_model + " text + Long-CLIP-B visual",
+                              "embedding": embedding_label,
                               "torch_version": torch.__version__, "visible_device_count": torch.cuda.device_count()})
     api_config = args.llm_config.resolve() if args.llm_config else root / "llm.json"
     gateway = Gateway(api_config, store, settings.enable_thinking)
-    text_encoder = TextEmbedding(api_config, store, settings.text_embedding_model, settings.text_embedding_dim)
-    clip = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
+    if settings.embedding_backend == "qwen3-vl":
+        from .vl_embedding import QwenVLEmbedding
+        model_dir = Path(settings.vl_embedding_model)
+        model_dir = model_dir if model_dir.is_absolute() else root / model_dir
+        text_encoder, clip = None, None
+        emb = QwenVLEmbedding(model_dir, store, device="cuda:0", batch_size=settings.vl_embedding_batch)
+    else:
+        text_encoder = TextEmbedding(api_config, store, settings.text_embedding_model, settings.text_embedding_dim)
+        clip = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
+        emb = SplitEmbedding(text_encoder, clip)
     if args.command == "reindex":
+        if clip is None:
+            raise SystemExit("reindex needs the split text/CLIP backend.")
         report = reindex(store, text_encoder, clip, settings, source)
         write_json(output / "embedding-migration.json", report)
         print(json.dumps(report), flush=True)
         text_encoder.client.close()
         return
-    check_text_space(store, text_encoder)
-    emb = SplitEmbedding(text_encoder, clip)
+    check_text_space(store, text_encoder or emb)
     sam = SAM3(root / "models/SAM3/sam3.pt", settings)
     images = ImageManager(store, gateway, emb, sam, settings)
     # Reconcile graph descriptors after any interruption following atomic publish.
@@ -103,7 +114,15 @@ def main():
     if settings.echo_enabled:
         from echo.runtime import EchoBackground
         echo_model = args.echo_model or Path(ECHO_MODEL)
-        echo = EchoBackground(echo_model if echo_model.is_absolute() else root / echo_model, clip)
+        # ECHO was trained in Long-CLIP space. With the Qwen3-VL retrieval backend, its graph and
+        # query-image seeds are re-encoded with a Long-CLIP model loaded only for ECHO.
+        echo_encoder = None
+        echo_clip = clip
+        if echo_clip is None:
+            echo_clip = LongCLIP(root / "models/LongCLIP-B/longclip-B.pt", store)
+            echo_encoder = echo_clip.image
+        echo = EchoBackground(echo_model if echo_model.is_absolute() else root / echo_model,
+                              echo_clip, image_encoder=echo_encoder)
         store.set_meta("runtime", {**store.meta("runtime", {}), "echo_model": echo.version})
     retriever = Retriever(store, gateway, emb, images, settings, echo)
     memory = MemorySystem(store, gateway, emb, images, retriever, settings)

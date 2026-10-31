@@ -19,6 +19,8 @@ import time
 
 import requests
 
+from mira_mem.util import stable_id
+
 from . import services
 from .web_jobs import Retrieval, Stopwatch, relative
 
@@ -29,6 +31,24 @@ from src import client_wrapper, qdrant, visualmem_utils  # noqa: E402
 
 from .retrieval_limits import TOP_K
 visualmem_utils.AI_RESPONSE_LOG = os.devnull         # VisualMem appends every prompt and reply to a log file
+
+# evaluation/responses.py sends this system block ahead of every answer request.
+NATIVE_SYSTEM = (
+    "You are a helpful assistant with access to the user's memory. "
+    "Answer the multiple-choice question based on the provided "
+    "context and images."
+)
+
+# VisualMem's evaluation only defines MCQ answers. For an open-ended console question, keep the same memory
+# grounding and image order, but ask for a direct free-form answer instead of a letter.
+OPEN_SYSTEM = (
+    "You are a helpful assistant with access to the user's memory. "
+    "Answer the question based on the provided context and images. "
+    "Respond directly and helpfully in the user's language. Do not merely repeat the question: "
+    "give a concrete answer or recommendation, using only information supported by the memory context "
+    "and images. Keep it concise but complete enough to be useful. If the memory does not contain "
+    "the answer, say so plainly."
+)
 
 
 def data_url(path):
@@ -149,9 +169,20 @@ class Memory:
         def visual(start, result, *args, **kwargs):
             lines, summaries, images = result
             memory.trace.stage("visual", "Visual store", start, f"{len(lines)} memory lines, {len(images)} images")
-            if lines:
-                memory.items.append({"id": "visual-info", "kind": "visual", "title": "Objects and pets", "text": "\n".join(lines),
-                                     "image": None, "meta": {}, "stage": "visual", "score": None})
+            # Each element is one native object/pet record, apart from these two
+            # section headings. Keep records separate for the final item budget.
+            record_kind = "visual"
+            for line in lines:
+                if line in ("User's objects:", "User's pets:"):
+                    record_kind = "object" if line == "User's objects:" else "pet"
+                    continue
+                if not line.strip():
+                    continue
+                identifier = stable_id("visual-info", record_kind, line)
+                if any(item["id"] == identifier for item in memory.items):
+                    continue
+                memory.items.append({"id": identifier, "kind": "visual", "title": f"{record_kind.title()} memory", "text": line,
+                                     "image": None, "meta": {"record_type": record_kind}, "stage": "visual", "score": None})
             for rank, image in enumerate(images, 1):
                 memory.items.append({"id": f"image-{image.get('image_id')}", "kind": "image", "title": f"Image · {image.get('photo_time') or 'unknown time'}",
                                      "text": image.get("summary") or "", "image": relative(memory.directory, image.get("image_path")),
@@ -195,7 +226,46 @@ class Memory:
         facts = "\n".join(m["memory"] for m in result.get("text_mem", [{}])[0].get("memories", []))
         if facts or result.get("pref_string"):
             parts.append(f"=== Fact Memory ===\n{facts}\n{result.get('pref_string', '')}".strip())
-        return Retrieval(trace.stages, self.items, "\n".join(parts), [])
+        context = "\n".join(parts)
+        answer = self._answer(question, context, result.get("image_paths") or [],
+                              [image["path"] for image in images] or [], result.get("choices") or {})
+        return Retrieval(trace.stages, self.items, context, [], answer=answer)
+
+    def _answer(self, question, context, memory_images, question_images, choices):
+        """VisualMem's evaluation answer step (evaluation/responses.py): its system prompt and block order
+        (memory images, then question images, then prompt). Benchmark questions are multiple-choice, so those use
+        the official MCQ prompt and extraction. A console question has no choices; it uses the same memory
+        grounding and image order with a free-form prompt instead."""
+        from evaluation.responses import build_question_prompt, parse_response
+        if choices:
+            prompt, question_images = build_question_prompt(
+                {"query": question, "choices": choices, "context": context,
+                 "question_image": question_images[0] if question_images else None})
+            system = NATIVE_SYSTEM
+        else:
+            prompt = f"Memory context:\n{context}\n\nQuestion: {question}" if context else f"Question: {question}"
+            system = OPEN_SYSTEM
+        raw = self._interleaved(system, prompt, list(memory_images)[:10], list(question_images))
+        if not isinstance(raw, str) or not raw.strip():
+            return None
+        if choices:
+            predicted, reasoning = parse_response(raw)
+            return predicted or reasoning or raw.strip()
+        return raw.strip()
+
+    def _interleaved(self, system, prompt, memory_images, question_images):
+        """query_gemini_interleave with VisualMem's block order, answered by MIRA-MEM's chat model."""
+        from openai import OpenAI
+        content = [{"type": "text", "text": system}]
+        for path in memory_images + question_images:
+            if not Path(path).exists():
+                continue
+            content.append({"type": "text", "text": "[image]"})
+            content.append({"type": "image_url", "image_url": {"url": data_url(path)}})
+        content.append({"type": "text", "text": prompt})
+        response = OpenAI(base_url=services.GATEWAY, api_key="local", timeout=600).chat.completions.create(
+            model="mira-chat", messages=[{"role": "user", "content": content}])
+        return response.choices[0].message.content
 
     def offer(self, question, answer, images, day, user):
         before = self.counts()

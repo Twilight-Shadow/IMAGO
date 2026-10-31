@@ -1,16 +1,17 @@
 """Incremental replay and online QA share the same visibility and commit protocol."""
 import copy
 import time
-from .context import render_extraction, qa_context, qa_parts, factual_source_blocks, label_factual_parts
+from .context import QA_CONTEXT_VERSION, render_extraction, qa_context, qa_parts, factual_source_blocks, label_factual_parts
 from .dataset import user_view, check_source_turn, check_replay_prefix
 from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
 from .prompts import CHAT_READER, CONSOLE_READER, EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
-from .answers import parse_answer, parse_console_reply, ANSWER_PROTOCOL, CHAT_PROTOCOL, CONSOLE_PROTOCOL
+from .answers import AnswerPreview, parse_answer, parse_console_reply, ANSWER_PROTOCOL, CHAT_PROTOCOL, CONSOLE_PROTOCOL
 from .retrieval import RETRIEVAL_VERSION
 from .prompts import PLANNER
 from .invariants import assert_fact_backed_graph
+from .corrections import VERSION as CORRECTIONS_VERSION, READER_RULES, confirmed_corrections, select_corrections
 
 
 class MemorySystem:
@@ -28,15 +29,11 @@ class MemorySystem:
         historical_graph = self.store.graph()
         for attempt in range(3):
             system = EXTRACTOR
-            if attempt:
-                system += (
-                    f"\n\nOUTPUT VALIDATION RETRY {attempt}/2\n"
-                    f"Validation error: {problem}\n"
-                    "Correct this error and return the complete extraction from the original input."
-                )
             raw = None
             try:
-                raw = self.gateway.complete("extraction", system, prompt)
+                # A retry sends the complete original request again, never the previous error:
+                # feeding a rejected shape back invites the model to copy it.
+                raw = self.gateway.complete("extraction", system, prompt, fresh=True)
                 extraction = validate_named_extraction(raw, turns, manifest["allowed_images"],
                                                  manifest["quote_sources"], historical_graph)
             except ValueError as exc:
@@ -109,19 +106,24 @@ class MemorySystem:
                 self.images.ensure(attachment)
         pending = self.store.pending()
         echo = answering and self.settings.echo_enabled
+        corrections = confirmed_corrections(self.store) if answering else []
         prepared_key = stable_id("prepared_snapshot_v2", user_view(current),
                                 current.get("evaluation_query", False), self.store.revision, pending,
-                                RETRIEVAL_VERSION, PLANNER, READER,
+                                RETRIEVAL_VERSION, PLANNER, READER, QA_CONTEXT_VERSION,
                                 getattr(self.gateway, "model", None), getattr(self.gateway, "url", None),
                                 getattr(self.emb, "version", "unknown"),
                                 getattr(getattr(self.emb, "clip", None), "version", None),
-                                self.settings.to_dict(), *([self.retriever.echo.version] if echo else []))
+                                self.settings.to_dict(), CORRECTIONS_VERSION, corrections,
+                                *([self.retriever.echo.version] if echo else []))
         existing = self.store.get("prepared", prepared_key)
         if existing:
             if existing["query"] != current["user"]:
                 raise ValueError("A prepared turn ID cannot change its user message")
             return existing
         trace = self.retriever.retrieve(current, pending, answering=answering)
+        trace["qa_context_version"] = QA_CONTEXT_VERSION
+        if corrections:
+            trace["confirmed_corrections"] = select_corrections(corrections, trace)
         trace["qa_context"] = qa_context(current, trace, pending, trace["current_image_views"])
         trace["qa_parts"] = qa_parts(current, trace, pending, trace["current_image_views"])
         self.store.put("prepared", prepared_key, trace, immutable=True)
@@ -188,17 +190,27 @@ class MemorySystem:
         if finish:
             self.flush("replay_end")
 
-    def answer(self, current, persist=False, conversational=False, evidence_reporting=False):
+    def answer(self, current, persist=False, conversational=False, evidence_reporting=False, on_delta=None,
+               reader_prompt=None):
         """Console usage reports are opt-in; evaluation and legacy chat protocols stay unchanged."""
         if evidence_reporting and not conversational:
             raise ValueError("Evidence reporting requires a conversational reply")
         trace = self.prepare(current, answering=True)
-        prompt, protocol = (CHAT_READER, CHAT_PROTOCOL) if conversational else (READER, ANSWER_PROTOCOL)
+        prompt, protocol = ((CHAT_READER, CHAT_PROTOCOL) if conversational
+                            else (reader_prompt or READER, ANSWER_PROTOCOL))
         parts, presented = trace["qa_parts"], []
         if evidence_reporting:
             prompt, protocol = CONSOLE_READER, CONSOLE_PROTOCOL
             parts, presented = label_factual_parts(parts, factual_source_blocks(trace.get("background", [])))
-        raw = self.gateway.complete("reader", prompt, parts, json_output=False)
+        if trace.get("confirmed_corrections"):
+            prompt += READER_RULES
+        if on_delta is not None and evidence_reporting:
+            preview = AnswerPreview(on_delta)
+            raw = self.gateway.stream("reader", prompt, parts, json_output=False, on_chunk=preview.feed)
+        elif on_delta is not None:
+            raw = self.gateway.stream("reader", prompt, parts, json_output=False, on_chunk=on_delta)
+        else:
+            raw = self.gateway.complete("reader", prompt, parts, json_output=False)
         # Save even malformed output before parsing; never retry with another LLM call.
         record = {"id": current["id"], "raw_output": raw, "protocol": protocol}
         self.store.put("reader_output", current["id"], record)

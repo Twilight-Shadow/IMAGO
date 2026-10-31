@@ -21,6 +21,10 @@ class ModelError(RuntimeError):
 # stalls beyond this is retried with the identical request instead of holding the question for minutes.
 # Extraction legitimately runs longer and keeps the client's 120 s read timeout.
 INTERACTIVE_TIMEOUT = {"planner": 40, "reader": 40, "image_description": 40, "session_title": 20}
+# A long construction run reaches the provider through a proxy tunnel; a dropped connection is a
+# transient transport failure, not a wrong answer, so retry it with a longer, capped backoff.
+RETRY_DELAYS = (2, 5, 10, 20, 30, 45, 60)
+RETRY_ATTEMPTS = len(RETRY_DELAYS) + 1
 
 
 def encode_original_image(path, uri_limit=20 * 1024 * 1024):
@@ -70,7 +74,7 @@ class Gateway:
         self._encoded_images = {}
         self.client = httpx.Client(timeout=httpx.Timeout(120, connect=15), follow_redirects=False)
 
-    def complete(self, kind, system, prompt, *, image_path=None, json_output=True):
+    def _content(self, prompt, image_path):
         content = prompt
         if image_path:
             content = [{"type": "text", "text": prompt}, {"type": "image", "path": str(image_path)}]
@@ -94,6 +98,10 @@ class Gateway:
                 else:
                     raise ValueError("Unsupported multimodal part")
             content = encoded
+        return content, signatures, image_transport
+
+    def complete(self, kind, system, prompt, *, image_path=None, json_output=True, fresh=False):
+        content, signatures, image_transport = self._content(prompt, image_path)
         # This provider's Qwen 3.8 Flash JSON mode turns planner string arrays
         # into ID objects, so planner calls ask for JSON in the prompt and decode
         # normally; parsing and validation stay strict, under their own cache key.
@@ -101,7 +109,7 @@ class Gateway:
         request_key = stable_id("call_prompt_json_v1" if prompt_json else "call_unbounded_v2",
                                 self.model, kind, system, prompt, signatures,
                                 self.thinking, 0.0, json_output)
-        cached = self.store.get("response", request_key)
+        cached = None if fresh else self.store.get("response", request_key)
         if cached:
             if cached.get("finish_reason") == "length":
                 raise ModelError("Provider truncated the saved response; no local output cap was set.")
@@ -114,15 +122,15 @@ class Gateway:
         if self.model.lower().startswith("qwen"):
             payload["enable_thinking"] = self.thinking
         start = time.perf_counter()
-        for attempt in range(3):
+        for attempt in range(RETRY_ATTEMPTS):
             try:
                 limit = INTERACTIVE_TIMEOUT.get(kind)
                 r = self.client.post(self.url, headers={"Authorization": "Bearer " + self._key}, json=payload,
                                      **({"timeout": httpx.Timeout(limit, connect=15)} if limit else {}))
-                if r.status_code in (429, 502, 503, 504) and attempt < 2:
+                if r.status_code in (429, 502, 503, 504) and attempt < RETRY_ATTEMPTS - 1:
                     self.store.log_call({"kind": kind, "request_key": request_key,
                                          "status": r.status_code, "attempt": attempt + 1})
-                    time.sleep(2 ** attempt)
+                    time.sleep(RETRY_DELAYS[attempt])
                     continue
                 if r.status_code != 200:
                     try:
@@ -146,7 +154,94 @@ class Gateway:
             except httpx.RequestError as exc:
                 self.store.log_call({"kind": kind, "request_key": request_key,
                                      "status": type(exc).__name__, "attempt": attempt + 1})
-                if attempt == 2:
+                if attempt == RETRY_ATTEMPTS - 1:
                     raise ModelError("Model transport failure: " + type(exc).__name__) from None
-                time.sleep(2 ** attempt)
+                time.sleep(RETRY_DELAYS[attempt])
 
+
+    def stream(self, kind, system, prompt, *, image_path=None, json_output=True, on_chunk=None):
+        """Stream one completion, calling on_chunk with each text delta and returning the full text.
+
+        The reader is intentionally not served from the response cache: a live demo must
+        stream even when a previous run stored the same request.
+        """
+        content, signatures, image_transport = self._content(prompt, image_path)
+        prompt_json = json_output and kind == "planner" and self.model.lower() == "qwen3.8-flash"
+        request_key = stable_id("call_prompt_json_v1" if prompt_json else "call_unbounded_v2",
+                                self.model, kind, system, prompt, signatures,
+                                self.thinking, 0.0, json_output)
+        payload = {"model": self.model, "messages": [{"role": "system", "content": system},
+                   {"role": "user", "content": content}], "stream": True,
+                   "temperature": 0.0}
+        if json_output and not prompt_json:
+            payload["response_format"] = {"type": "json_object"}
+        if self.model.lower().startswith("qwen"):
+            payload["enable_thinking"] = self.thinking
+        start = time.perf_counter()
+        for attempt in range(RETRY_ATTEMPTS):
+            parts = []
+            try:
+                limit = INTERACTIVE_TIMEOUT.get(kind)
+                with self.client.stream(
+                    "POST", self.url, headers={"Authorization": "Bearer " + self._key}, json=payload,
+                    **({"timeout": httpx.Timeout(limit, connect=15)} if limit else {}),
+                ) as response:
+                    if response.status_code in (429, 502, 503, 504) and attempt < RETRY_ATTEMPTS - 1:
+                        self.store.log_call({"kind": kind, "request_key": request_key,
+                                             "status": response.status_code, "attempt": attempt + 1,
+                                             "stream": True})
+                        time.sleep(RETRY_DELAYS[attempt])
+                        continue
+                    if response.status_code != 200:
+                        response.read()
+                        try:
+                            detail = str(json.loads(response.text).get("error", {}).get("message", ""))[:400]
+                        except Exception:
+                            detail = "Non-JSON error response"
+                        raise ModelError(f"Model HTTP {response.status_code}: " + detail.replace(self._key, "[REDACTED]"))
+                    usage, finish = None, None
+                    for line in response.iter_lines():
+                        if not line or line.startswith(":"):
+                            continue
+                        if not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except ValueError:
+                            continue
+                        if chunk.get("usage"):
+                            usage = chunk["usage"]
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        choice = choices[0]
+                        delta = choice.get("delta") or {}
+                        text = delta.get("content")
+                        if isinstance(text, str) and text:
+                            parts.append(text)
+                            if on_chunk is not None:
+                                on_chunk(text)
+                        finish = choice.get("finish_reason") or finish
+                    text = "".join(parts)
+                    self.store.log_call({"kind": kind, "request_key": request_key, "model": self.model,
+                                         "status": 200, "seconds": round(time.perf_counter() - start, 3),
+                                         "usage": usage or {}, "finish_reason": finish,
+                                         "image_transport": image_transport,
+                                         "enable_thinking": self.thinking, "attempt": attempt + 1,
+                                         "stream": True,
+                                         "response_format": payload.get("response_format", {"type": "text"})})
+                    if text:
+                        self.store.put("response", request_key, {"text": text, "kind": kind, "finish_reason": finish})
+                    if not text or finish == "length":
+                        raise ModelError("Empty or provider-truncated response; no local output cap was set.")
+                    return text
+            except httpx.RequestError as exc:
+                self.store.log_call({"kind": kind, "request_key": request_key,
+                                     "status": type(exc).__name__, "attempt": attempt + 1, "stream": True})
+                if parts or attempt == RETRY_ATTEMPTS - 1:
+                    raise ModelError("Model transport failure: " + type(exc).__name__) from None
+                time.sleep(RETRY_DELAYS[attempt])
+        raise ModelError("Model request failed")

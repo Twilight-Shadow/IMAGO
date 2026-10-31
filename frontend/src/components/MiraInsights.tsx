@@ -6,8 +6,8 @@ import { DISABLED_RECAP, RECAP_ENABLED } from "@/lib/use-mira-insights";
 
 const quietButton = "rounded-md px-2 py-1 text-[11px] text-[#71717A] transition-colors hover:bg-[#F4F4F5] hover:text-[#27272A] disabled:opacity-40";
 const sectionTitle = "text-[17px] font-semibold tracking-[-0.02em] text-[#27272A]";
-// Keep the TODO page as a local preview while its backend actions are paused.
-const TODO_LIVE = false;
+// TODO and Knowledge Update are backed by the live insights API.
+const TODO_LIVE = true;
 
 function tripleText(value: { subject: string; predicate: string; object: string }) {
   return `${value.subject} · ${value.predicate} · ${value.object}`;
@@ -130,7 +130,7 @@ export function TodoPage({ insights, hasMemory, onStart, onImport, disabled, onK
                   <p className="mt-1.5 line-clamp-1 font-mono text-[10px] text-[#A1A1AA]">{todo.prompt}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
-                  <button type="button" disabled={locked} onClick={() => onStart(todo)} className="rounded-lg border border-[#D4D4D8] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5] disabled:opacity-40">Use in chat</button>
+                  <button type="button" disabled={locked} onClick={() => onStart(todo)} className="rounded-lg border border-[#D4D4D8] bg-white px-2.5 py-1.5 text-[11px] font-medium text-[#3F3F46] hover:bg-[#F4F4F5] disabled:opacity-40">Use in new chat</button>
                   <button type="button" aria-label={`Mark ${todo.title} done`} title="Mark done" disabled={locked} onClick={() => void insights.updateTodo(todo, "done")} className={quietButton}>{insights.updatingTodo === todo.id ? "…" : "Done"}</button>
                   <button type="button" aria-label={`Dismiss ${todo.title}`} title="Dismiss" disabled={locked} onClick={() => void insights.updateTodo(todo, "dismissed")} className={quietButton}>×</button>
                 </div>

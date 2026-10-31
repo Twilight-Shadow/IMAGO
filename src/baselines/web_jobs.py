@@ -3,10 +3,10 @@ method's own environment (.venvs/METHOD, or .venv for Omni-SimpleMem).
 
 It starts the local services the method needs (baselines.services), keeps each memory open between questions and runs
 the queued jobs (job.json files written by baselines.web_memory.start_job) one at a time: answering a question, or
-ingesting an imported chat history. The method's adapter (baselines.<method>.Memory) retrieves a question the way the
-method's own question answering does and records every stage for the console's pipeline and evidence; the reply is
-then written from what it retrieved by MIRA-MEM's conversational reader, so every method answers in one style in the
-console. An answered exchange is offered to its memory in the background, the way the method takes in a new
+ingesting an imported chat history. The method's adapter (baselines.<method>.Memory) runs the method's own question
+answering flow and records every stage for the console's pipeline and evidence; its native answer is returned as-is.
+Only the retrieval top-k is shared (TOP_K = 5); prompts, context construction, reader model and answer flow remain the
+method's own. An answered exchange is offered to its memory in the background, the way the method takes in a new
 interaction; a question to the same memory meanwhile waits for it.
 
 An adapter is a class Memory(directory, info) with
@@ -19,12 +19,10 @@ An adapter is a class Memory(directory, info) with
   counts()                                          {name: number} shown with the memory
   save(), close()
 """
-import base64
 import contextlib
 import dataclasses
 import fcntl
 import importlib
-import mimetypes
 import os
 from pathlib import Path
 import queue
@@ -32,21 +30,19 @@ import sys
 import threading
 import time
 
-from mira_mem.prompts import CHAT_READER as MIRA_CHAT_READER
 from mira_mem.web_memory import dump, read_json, stamp
 
 from . import services
 from .web_memory import METHODS, BaselineRepository
 
-MAX_CONTEXT_IMAGES = 6
-
 
 @dataclasses.dataclass
 class Retrieval:
     """stages: [{key, label, seconds, summary}] in order; items: [{id, kind, title, text, image, meta, stage, score}],
-    image a path inside the memory directory; context: the reader's memory text; images: [(label, absolute path or
-    data URL)]. details holds method-specific evidence such as graph matches and query-image captions;
-    reader_question optionally includes the method's interpretation of the current message."""
+    image a path inside the memory directory; context: the method's native memory text; images: [(label, absolute path
+    or data URL)]. details holds method-specific evidence such as graph matches and query-image captions;
+    reader_question optionally includes the method's interpretation of the current message. answer is the method's
+    native answer, produced by its own question-answering flow."""
     stages: list
     items: list
     context: str
@@ -54,6 +50,7 @@ class Retrieval:
     details: dict = dataclasses.field(default_factory=dict)
     reader_question: str | None = None
     reader_query_images: bool = True
+    answer: str | None = None
 
 
 class Stopwatch:
@@ -64,12 +61,6 @@ class Stopwatch:
 
     def stage(self, key, label, start, summary=""):
         self.stages.append({"key": key, "label": label, "seconds": round(time.perf_counter() - start, 4), "summary": summary})
-
-
-def data_url(path):
-    path = Path(path)
-    kind = mimetypes.guess_type(path.name)[0] or "image/jpeg"
-    return f"data:{kind};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
 def relative(directory, path):
@@ -182,39 +173,23 @@ def evidence(question, query_images, retrieval, reader=None):
             "reader": reader}
 
 
-def reply(name, retrieval, question, images, day, user):
-    """MIRA-MEM's conversational reply over the method's retrieved memories and their images."""
-    from openai import OpenAI
-    client = OpenAI(base_url=services.GATEWAY, api_key="local", timeout=600)
-    content = [{"type": "text", "text": f"MEMORIES (retrieved for the current message):\n{retrieval.context or '(no memories found)'}"}]
-    for label, image in retrieval.images[:MAX_CONTEXT_IMAGES]:
-        url = image if str(image).startswith("data:") else data_url(image)
-        content += [{"type": "text", "text": f"\n{label}:"}, {"type": "image_url", "image_url": {"url": url}}]
-    reader_question = retrieval.reader_question if retrieval.reader_question is not None else question
-    content.append({"type": "text", "text": f"\n\nCURRENT MESSAGE | {day} | {user}:\n{reader_question}"})
-    for image in images if retrieval.reader_query_images else []:
-        content += [{"type": "text", "text": f"\n[attached image {image['id']}]:"}, {"type": "image_url", "image_url": {"url": data_url(image['path'])}}]
-    system = MIRA_CHAT_READER.replace("You are Mira,", f"You are {name},", 1)
-    response = client.chat.completions.create(model="mira-chat", temperature=0.0,
-                                              messages=[{"role": "system", "content": system}, {"role": "user", "content": content}])
-    answer = (response.choices[0].message.content or "").strip()
-    if not answer:
-        raise ValueError("The reader returned an empty reply")
-    return answer
-
-
 def ask(job, session, ingestor, progress, name):
     question, images = job["question"].strip(), job.get("images") or []
     user = read_json(session.directory / "console.json").get("user") or "User"
     query_images = [{"id": image["id"], "image": relative(session.directory, image["path"])} for image in images]
+    started = time.perf_counter()
     with session.lock:
         progress(phase="Retrieving memories", stage="retrieval")
         retrieval = session.memory.retrieve(question, images, job["date"], user)
     progress(phase="Generating the answer", stage="answer", result={"evidence": evidence(question, query_images, retrieval)})
-    start = time.perf_counter()
-    answer = reply(name, retrieval, question, images, job["date"], user)
+    # The method's own question-answering flow produced the answer. Nothing shared rewrites it: the only
+    # common setting is the retrieval top-k. Its latency is included in the retrieval span.
+    answer = retrieval.answer
+    if not isinstance(answer, str) or not answer.strip():
+        raise ValueError(f"{name} returned no answer")
     progress(stage="update", result={"answer": answer, "evidence": evidence(question, query_images, retrieval,
-                                                                            {"seconds": round(time.perf_counter() - start, 4)})})
+                                                                            {"seconds": round(time.perf_counter() - started, 4)})},
+             answer_partial="")
     ingestor.submit(session, question, answer, job["date"], user, images)
 
 

@@ -240,6 +240,14 @@ def validate_extraction(raw, turns, allowed, quote_sources=None, historical_grap
             if not supported_assertion(row):
                 issues.append({"kind": "nonasserted_fact", "record": row})
                 continue
+            if row.get("source_text_id") not in (quote_sources or {}):
+                # The model sometimes summarises read-only background or an earlier turn instead of
+                # the current sentences. Such a fact has no current source, so it is dropped and
+                # recorded; it must not fail the whole cache and stall the scenario.
+                issues.append({"kind": "unsourced_fact", "record": row,
+                               "reason": "source_text_id " + repr(row.get("source_text_id")) +
+                                         " is not a current-interaction quote label"})
+                continue
             if row.get("subject_id") not in entities or row.get("object_id") not in entities:
                 raise ValueError("Unknown fact endpoint")
             if not isinstance(row.get("predicate"), str) or not row["predicate"].strip():
@@ -389,7 +397,11 @@ def validate_extraction(raw, turns, allowed, quote_sources=None, historical_grap
         # No rejected record is quoted: showing one makes the model copy the invalid pattern.
         reasons = Counter(issue["reason"] for issue in fact_issues)
         hint = ""
-        if all(missing_endpoint(issue["record"]) for issue in fact_issues):
+        if any("source_text_id" in issue["reason"] for issue in fact_issues):
+            hint = (' Cite each fact with the bracketed quote label printed above its sentence, e.g. '
+                    '[TEXT_004] means "source_text_id": "TEXT_004"; turn ids such as D2:21 and '
+                    'message ids are not quote labels.')
+        elif all(missing_endpoint(issue["record"]) for issue in fact_issues):
             # Seen on reflective/advice-only caches: whole sentences in the predicate, object left null.
             hint = (" Every rejected fact lacks a named subject or object. Write each statement as a short "
                     "predicate linking two named endpoints taken from the text, e.g. "

@@ -6,8 +6,8 @@ export async function fetchSessions(memoryId: string): Promise<ChatSession[]> {
   return result.sessions;
 }
 
-export async function createSession(memoryId: string): Promise<ChatSession> {
-  const result = await memoryPost<{ session: ChatSession }>({ op: "session-create", memory_id: memoryId });
+export async function createSession(memoryId: string, title?: string): Promise<ChatSession> {
+  const result = await memoryPost<{ session: ChatSession }>({ op: "session-create", memory_id: memoryId, ...(title ? { title } : {}) });
   return result.session;
 }
 

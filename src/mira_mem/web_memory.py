@@ -323,8 +323,8 @@ class Repository:
     def sessions(self, identifier):
         return {"sessions": chat_sessions.list_sessions(self.directory(identifier))}
 
-    def create_session(self, identifier):
-        return {"session": chat_sessions.create_session(self.directory(identifier))}
+    def create_session(self, identifier, title=None):
+        return {"session": chat_sessions.create_session(self.directory(identifier), title)}
 
     def session_history(self, identifier, session_id):
         return chat_sessions.history(self.directory(identifier), session_id)
@@ -498,7 +498,7 @@ class Repository:
             snapshot.unlink()
             return {"path": str(bundle), "filename": "memory.mira.zip"}
 
-    def revise(self, identifier, kind, key, patch, revision, embed=None):
+    def revise(self, identifier, kind, key, patch, revision, embed=None, *, confirmation=None):
         if kind not in ("entity", "episode", "fact", "image", "crop") or not isinstance(patch, dict):
             raise ValueError("This record type cannot be edited")
         directory = self.directory(identifier)
@@ -512,7 +512,9 @@ class Repository:
             if revision != current:
                 raise Conflict("Memory changed since you opened this form. Reload it before saving.")
             graph = load_graph(db)
-            changes, texts = {}, {}
+            from .corrections import fact_value, make_correction
+            original_values = {fid: fact_value(fact, graph["entity"]) for fid, fact in graph["fact"].items()}
+            changes, texts, removed, endpoint_moves = {}, {}, set(), []
 
             def touch(record_kind, row):
                 token = (record_kind, row["id"])
@@ -578,6 +580,7 @@ class Repository:
                                         "role": text(binding["role"], "Member role", 500)})
                     target["bindings"] = updated
             elif kind == "fact":
+                old_endpoints = (target.get("subject_id"), target.get("object_id"))
                 if "observed_dates" in patch:
                     dates = patch["observed_dates"]
                     evidence = target.get("evidence", [])
@@ -633,6 +636,9 @@ class Repository:
                         touch("relation", relation)
                         texts[("relation", rid)] = predicate
                     target["relation_id"], target["predicate"] = relation["id"], relation["name"]
+                endpoint_moves = [(old, target.get(field))
+                                  for old, field in zip(old_endpoints, ("subject_id", "object_id"))
+                                  if old and old != target.get(field)]
             elif kind == "image":
                 target["caption"] = text(patch.get("caption"), "Image caption")
             else:
@@ -647,6 +653,59 @@ class Repository:
                     crop["parent_id"] = patch["parent_id"]
                 if "version" in target:
                     target["version"] += 1
+
+            if kind == "fact" and endpoint_moves:
+                # Keep a revised endpoint reachable in the episode/segment graph: bind it
+                # to the episodes carrying the fact's source turn and give it provenance.
+                evidence_turns = {e.get("source_turn_id") for e in target.get("evidence", [])
+                                  if e.get("source_turn_id")}
+                evidence_caches = {e.get("extraction_cache_id") for e in target.get("evidence", [])
+                                   if e.get("extraction_cache_id")}
+                for old_id, new_id in endpoint_moves:
+                    new_entity = graph["entity"].get(new_id)
+                    if new_entity is None:
+                        continue
+                    turns = sorted(set(new_entity.get("source_turn_ids") or []) | evidence_turns)
+                    caches = sorted(set(new_entity.get("source_cache_ids") or []) | evidence_caches)
+                    if turns != (new_entity.get("source_turn_ids") or []) or caches != (new_entity.get("source_cache_ids") or []):
+                        new_entity["source_turn_ids"] = turns
+                        new_entity["source_cache_ids"] = caches
+                        touch("entity", new_entity)
+                    for episode in graph["episode"].values():
+                        bindings = episode.get("bindings") or []
+                        if new_id in {b.get("entity_id") for b in bindings}:
+                            continue
+                        if not (set(episode.get("source_turn_ids") or []) & evidence_turns
+                                or any(b.get("entity_id") == old_id for b in bindings)):
+                            continue
+                        role = next((b.get("role") for b in bindings if b.get("entity_id") == old_id), "participant")
+                        episode["bindings"] = bindings + [{"entity_id": new_id, "role": role,
+                                                          "membership_source": "correction"}]
+                        touch("episode", episode)
+                from .invariants import fact_supported_entity_ids
+                supported = fact_supported_entity_ids(graph)
+                for old_id, _new_id in endpoint_moves:
+                    if old_id in supported or old_id not in graph["entity"]:
+                        continue
+                    for episode in list(graph["episode"].values()):
+                        bindings = [b for b in episode.get("bindings", []) if b.get("entity_id") != old_id]
+                        if len(bindings) != len(episode.get("bindings", [])):
+                            episode["bindings"] = bindings
+                            if bindings:
+                                touch("episode", episode)
+                            else:
+                                graph["episode"].pop(episode["id"], None)
+                                removed.add(("episode", episode["id"]))
+                                changes.pop(("episode", episode["id"]), None)
+                    for link in list(graph["alignment"].values()):
+                        if link.get("entity_id") == old_id:
+                            graph["alignment"].pop(link["id"], None)
+                            removed.add(("alignment", link["id"]))
+                            changes.pop(("alignment", link["id"]), None)
+                    graph["entity"].pop(old_id, None)
+                    removed.add(("entity", old_id))
+                    changes.pop(("entity", old_id), None)
+                    texts.pop(("entity", old_id), None)
 
             for record_kind, record_id in list(changes):
                 row = graph[record_kind][record_id]
@@ -687,14 +746,23 @@ class Repository:
                     graph[record_kind][record_id]["vector"] = list(vector)
             revision = current + 1
             with db:
+                for record_kind, record_id in removed:
+                    db.execute("DELETE FROM records WHERE kind=? AND id=?", (record_kind, record_id))
                 for (record_kind, record_id), before in changes.items():
                     after = graph[record_kind][record_id]
                     put(db, record_kind, after, revision)
                     if record_kind == "image":
                         put(db, "image_cache", after, revision)
+                    if record_kind == "fact":
+                        revised = fact_value(after, graph["entity"])
+                        if original_values[record_id] != revised:
+                            correction = make_correction(
+                                record_id, original_values[record_id], revised, revision, stamp(),
+                                [e["source_turn_id"] for e in before.get("evidence", [])], confirmation)
+                            put(db, "correction", correction, revision)
                 set_meta(db, "revision", revision)
             self.update_info(identifier, status="ready")
-            return {"revision": revision, "changed": len(changes)}
+            return {"revision": revision, "changed": len(changes) + len(removed)}
 
     def job(self, identifier):
         path = self.directory(identifier) / "job.json"
@@ -818,7 +886,7 @@ def main():
         elif op == "session-history":
             result = repo.session_history(identifier, request.get("session_id"))
         elif op == "session-create":
-            result = repo.create_session(identifier)
+            result = repo.create_session(identifier, request.get("title"))
         elif op == "session-title":
             result = repo.title_session(identifier, request.get("session_id"))
         elif op == "insights":

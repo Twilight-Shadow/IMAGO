@@ -222,9 +222,10 @@ class Memory:
         try:
             asker = types.SimpleNamespace(conv_info=self.conv, cur_time=datetime.fromisoformat(day),
                                           m2a=types.SimpleNamespace(**{**vars(self.system), "raw_store": Unrecorded()}))
-            M2AEvaluationWrapper.question(asker, question, [images[0]["path"]] if images else None)
+            answer = M2AEvaluationWrapper.question(asker, question, [images[0]["path"]] if images else None)
             self.trace.stage("agent", "Chat agent", start, f"{sum(1 for s in self.trace.stages if s['key'].startswith('query'))} memory queries")
-            return Retrieval(self.trace.stages, self.items, "\n\n".join(self.context), self.images)
+            answer = answer.strip() if isinstance(answer, str) and answer.strip() else None
+            return Retrieval(self.trace.stages, self.items, "\n\n".join(self.context), self.images, answer=answer)
         finally:
             self.trace = None
 

@@ -53,22 +53,17 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
 
   const runMode = useCallback((mode: SearchMode) => {
     const query = text[mode].trim();
-    if (mode !== "images" && !query) { setActive(null); setData(null); return; }
-    if (mode === "images" && !query && !image) { setActive(null); setData(null); return; }
+    if (mode !== "images" && !query) return;
+    if (mode === "images" && !query && !image) return;
     void perform(mode, mode === "images" ? image?.file ?? null : null, query, scope);
   }, [perform, text, image, scope]);
 
-  useEffect(() => {
-    if (!active || (active === "images" && image)) return;
-    const timer = setTimeout(() => runMode(active), 320);
-    return () => clearTimeout(timer);
-  }, [active, text, image, scope, runMode]);
-
   function changeText(mode: SearchMode, value: string) {
-    setText((old) => ({ ...old, [mode]: value }));
-    const hasQuery = !!value.trim() || (mode === "images" && !!image);
-    setActive(hasQuery ? mode : null);
-    if (!hasQuery) { setData(null); setError(""); }
+    if (image) URL.revokeObjectURL(image.url);
+    setImage(null);
+    setText({ episodes: "", entities: "", facts: "", images: "", [mode]: value });
+    setActive(value.trim() ? mode : null);
+    setData(null); setError(""); setPage(1);
   }
 
   function keyDown(event: React.KeyboardEvent<HTMLInputElement>, mode: SearchMode) {
@@ -83,8 +78,8 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
     if (file.size > 10 * 1024 * 1024) { setError("Choose an image under 10 MB."); return; }
     if (image) URL.revokeObjectURL(image.url);
     const next = { file, url: URL.createObjectURL(file), name: file.name || "pasted image" };
-    setImage(next); setActive("images"); setError(""); setPage(1);
-    void perform("images", file, text.images.trim(), scope);
+    setText({ episodes: "", entities: "", facts: "", images: "" });
+    setImage(next); setActive("images"); setError(""); setData(null); setPage(1);
   }
 
   function paste(event: React.ClipboardEvent) {
@@ -99,15 +94,13 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
   function removeImage() {
     if (image) URL.revokeObjectURL(image.url);
     setImage(null);
-    if (text.images.trim()) { setActive("images"); void perform("images", null, text.images.trim(), scope); }
-    else { setActive(null); setData(null); }
+    setData(null);
+    setActive(text.images.trim() ? "images" : null);
   }
 
   function changeScope(next: ImageSearchScope) {
     setScope(next);
-    if (active !== "images") return;
-    if (image) void perform("images", image.file, text.images.trim(), next);
-    else if (text.images.trim()) void perform("images", null, text.images.trim(), next);
+    setData(null); setError("");
   }
 
   const results = data?.results ?? [];
@@ -115,6 +108,7 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
   const visible = results.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const activeLabel = active ? (active === "images" ? "Image" : modeLabel[active]) : "";
   const total = data?.total ?? results.length;
+  const canSearch = !!active && (active === "images" ? !!image || !!text.images.trim() : !!text[active].trim());
 
   return <aside aria-label="Memory search" className="w-full shrink-0 lg:h-full lg:w-[360px] lg:overflow-y-auto lg:pl-1 scroll-paper">
     <section className="overflow-hidden rounded-2xl border border-paper-line bg-paper-card">
@@ -146,6 +140,10 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
               className="absolute right-1.5 top-1.5 rounded-md bg-[#18181B] px-2 py-1 text-[10px] text-white">Remove</button>
           </div> : null}
         </div>
+        <button type="button" disabled={!canSearch || busy || disabled} onClick={() => { if (active) runMode(active); }}
+          className="w-full rounded-lg bg-[#18181B] px-4 py-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#3F3F46] disabled:cursor-not-allowed disabled:opacity-35">
+          {busy ? "Searching…" : "Search"}
+        </button>
       </div>
     </section>
 
@@ -158,6 +156,7 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
         {busy ? <ResultPlaceholder text={active === "images" ? "Searching image regions…" : `Searching ${activeLabel.toLowerCase()}s…`} />
           : error ? <p role="alert" className="px-4 py-5 text-[11px] leading-5 text-[#B91C1C]">{error}</p>
           : !active ? <ResultPlaceholder text="Search episodes, entities, facts, or images." />
+          : !data ? <ResultPlaceholder text="Press Search to run this query." />
           : !visible.length ? <ResultPlaceholder text="No matches in this memory." />
           : visible.map((result) => <SearchResultRow key={`${result.kind}:${result.id}`} result={result} memoryId={memoryId} onFocus={onFocus} disabled={disabled} />)}
       </div>

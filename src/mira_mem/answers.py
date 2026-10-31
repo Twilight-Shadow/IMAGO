@@ -10,8 +10,13 @@ CONSOLE_PROTOCOL = "conversation-evidence-v1"  # MIRA console only; assistant hi
 
 def parse_answer(raw):
     # Accept plain or Markdown-bold field labels, but never search mid-sentence.
-    pattern = r"^[ \t]*(?:\*\*)?Answer(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.*?)[ \t]*$"
+    # A leading "The" is a common model slip ("The Answer: ...").
+    pattern = r"^[ \t]*(?:\*\*)?(?:The[ \t]+)?Answer(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.*?)[ \t]*$"
     matches = re.findall(pattern, raw, flags=re.MULTILINE | re.IGNORECASE)
+    stripped = raw.strip()
+    # The evaluation protocol also accepts a bare "Not mentioned." without the field label.
+    if not matches and stripped.lower().rstrip(".") == "not mentioned" and len(stripped) <= 32:
+        return "Not mentioned."
     # Some providers repeat or revise the explicit field after their explanation.
     # The last field is the model's final answer, including a changed decision.
     # Do not ask another model to adjudicate, or merge contradictory fields.
@@ -90,3 +95,41 @@ def cited_image_ids(answer, image_ids):
             if match and match.start() < first.get(iid, len(answer) + 1):
                 first[iid] = match.start()
     return sorted(first, key=first.get)
+
+
+class AnswerPreview:
+    """Emit the JSON answer field of a streamed console reader reply."""
+
+    def __init__(self, on_delta):
+        self.on_delta = on_delta
+        self.raw = ""
+        self.emitted = ""
+        self.start = None
+
+    def feed(self, chunk):
+        self.raw += chunk
+        if self.start is None:
+            match = re.search(r'"answer"\s*:\s*"', self.raw)
+            if not match:
+                return
+            self.start = match.end()
+        escaped = False
+        end = None
+        for index in range(self.start, len(self.raw)):
+            char = self.raw[index]
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                end = index
+                break
+        fragment = self.raw[self.start:end] if end is not None else self.raw[self.start:]
+        try:
+            text = json.loads('"' + fragment + '"')
+        except ValueError:
+            return
+        if len(text) > len(self.emitted):
+            delta = text[len(self.emitted):]
+            self.emitted = text
+            self.on_delta(delta)

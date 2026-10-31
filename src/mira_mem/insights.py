@@ -16,11 +16,10 @@ import unicodedata
 import uuid
 from pathlib import Path
 
-VERSION = 12
+VERSION = 13
+KNOWLEDGE_SCOPE = "current-factual-v1"
 MAX_TODOS = 5
 MAX_KNOWLEDGE_UPDATES = 20
-MAX_KNOWLEDGE_FACTS = 16
-MAX_KNOWLEDGE_TURNS = 8
 MAX_CONTEXT_TURNS = 24
 MAX_CONTEXT_CHARS = 28000
 RECENT_SESSIONS = 3          # the newest sessions a recap and its suggestions cover
@@ -28,6 +27,12 @@ NEWEST_SESSION_TURNS = 10    # latest turns kept from the newest session; earlie
 EARLIER_SESSION_TURNS = 7
 LEASE_SECONDS = 180
 RETRY_SECONDS = 30
+TODO_TITLE_LIMIT = 80
+TODO_PROMPT_LIMIT = 180
+TODO_PROMPT_WORDS = 30
+TODO_PLACEHOLDER = re.compile(r"[\[\]<>]|\b(?:insert|your choice|tbd|xxx)\b", re.IGNORECASE)
+TODO_ASSISTANT_OFFER = re.compile(
+    r"\bassistant\b[^.]{0,80}\b(?:asked|suggested|offered|proposed)\b", re.IGNORECASE)
 STOPWORDS = set("the and for that this with from have what about would could should your you are was were been into just can not but how when then they them will want like some more also now".split())
 
 SYSTEM = """You write a short recap of the user's recent conversations, up to five follow-up suggestions,
@@ -51,14 +56,20 @@ turns say: no invented reasons, motives, plans, dates or commitments; an assista
 not the user's decision. If context.historical is true, open by framing these as your latest saved
 conversations.
 
-Suggestions: rank by usefulness and return fewer or none rather than filler. Each is one concrete
-next step grounded in the user's stated goals or interests in these sessions, not already answered,
-resolved, rejected or broader than what the user is pursuing; needs of the newest conversation rank
-first. kind is 'revisit' when context.historical is true, otherwise 'next_step'. prompt is the
-user's own first-person request, not an offer from the assistant. Reuse the action_key for the same
-action; never re-propose a done or dismissed action in existing_actions. Report completed_actions
-only when a later user turn confirms completion; omit obsolete actions. current_date is today;
-reference_date is the date of the latest conversation.
+Suggestions: return fewer or none rather than filler, ranked by usefulness with the newest
+conversation first. Each suggestion is a high-level next interaction the user would plausibly
+start, not a step or detail inside the current answer. Ground it only in the user's stated goal or
+an open thread; never build a suggestion from an assistant question, offer, plan, or alternative.
+Do not propose an action that is already answered, resolved, rejected, done, or covered by another
+open suggestion. Write title as a short noun phrase (2-6 words). Write prompt as the user's own
+first-person request, one short sentence (8-18 words): name the goal, but do not repeat a value,
+choice, or result the user just set or the assistant just gave, and do not include steps, recipes,
+or a mini-plan. If the payload lists avoid_prompt_terms, those are values from a fact the user just
+confirmed; never put them in a title or prompt. No placeholders or template text such as
+[insert choice]. Reuse the action_key for the same goal; do not create near-duplicates with
+different wording. kind is 'revisit' when context.historical is true, otherwise 'next_step'.
+Report completed_actions only when a later user turn confirms completion; omit obsolete actions.
+current_date is today; reference_date is the date of the latest conversation.
 
 Knowledge updates: compare knowledge_candidates.current.user only with the supplied candidate turns
 and facts. Report an update only when the current message asserts, corrects, or revises a detail
@@ -183,124 +194,77 @@ def _context(directory, today=None):
 
 
 def _knowledge_candidates(directory, payload):
-    """The newest online answer and the retrieved turns/facts it could revise.
+    """Current factual source interactions and all their live KG triples.
 
-    Only the newest console question is the target, so an old conflict is not
-    re-proposed on every refresh. Retrieval for a short follow-up such as
-    "Actually, ..." can legitimately return fewer turns than the question before
-    it, so the latest few traces contribute candidates too. A fact is eligible
-    only when one of its evidence turns appears in the candidate dialogue, which
-    keeps every proposed correction anchored to a real KG triple.
+    trace.background is the factual branch's original source dialogue. ECHO lives
+    under trace.echo and is deliberately excluded, as are pending and older traces.
+    Source membership is the only candidate rule; no second retrieval or ranking.
     """
     latest = (payload.get("original_turns") or [None])[-1]
     if not latest or not str(latest.get("id") or "").startswith("chat_"):
         return None
     turn_id = str(latest["id"])
-    recent_ids = [str(turn.get("id")) for turn in payload.get("original_turns", [])[-4:]
-                  if str(turn.get("id") or "").startswith("chat_")]
-    if turn_id not in recent_ids:
-        recent_ids.append(turn_id)
     with contextlib.closing(sqlite3.connect((directory / "memory.sqlite3").as_uri() + "?mode=ro", uri=True)) as db:
         db.execute("PRAGMA query_only=ON")
-        turn_row = db.execute("SELECT data FROM records WHERE kind='turn' AND id=?", (turn_id,)).fetchone()
-        if not turn_row:
+        row = db.execute("SELECT data FROM records WHERE kind='turn' AND id=?", (turn_id,)).fetchone()
+        trace_row = db.execute("SELECT data FROM records WHERE kind='trace' AND id=?", (turn_id,)).fetchone()
+        if not row or not trace_row:
             return None
-        turn = json.loads(turn_row[0])
-        traces = {}
-        for recent_id in recent_ids:
-            row = db.execute("SELECT data FROM records WHERE kind='trace' AND id=?", (recent_id,)).fetchone()
-            if row:
-                value = json.loads(row[0])
-                if isinstance(value, dict):
-                    traces[recent_id] = value
-        if not traces:
+        turn, trace = json.loads(row[0]), json.loads(trace_row[0])
+        if (not isinstance(trace, dict) or trace.get("id", turn_id) != turn_id
+                or trace.get("query", turn["user"]) != turn["user"]
+                or trace.get("executed_route") == "context"):
             return None
-        snippets, facts_by_id = {}, {}
-        for trace in traces.values():
-            for snippet in trace.get("background", []):
-                if isinstance(snippet, dict) and snippet.get("turn_id"):
-                    snippets.setdefault(str(snippet["turn_id"]), snippet)
-            for fact in trace.get("facts", []):
-                if isinstance(fact, dict) and fact.get("id"):
-                    facts_by_id.setdefault(fact["id"], fact)
-        prior_turns = [item for item in payload.get("original_turns", [])[-4:-1]
-                       if item.get("id") != turn_id]
-        candidate_ids = list(snippets)
-        candidate_ids.extend(str(item["id"]) for item in prior_turns if item.get("id"))
-        if not candidate_ids:
+        visible_user = latest.get("user", "")
+        if (turn["user"][:len(visible_user)] if latest.get("truncated") else turn["user"]) != visible_user:
             return None
-        marks = ",".join("?" for _ in candidate_ids)
-        rows = [json.loads(row[0]) for row in db.execute(
+        source_ids = {snippet["turn_id"] for snippet in trace.get("background", [])
+                      if isinstance(snippet, dict) and isinstance(snippet.get("turn_id"), str)
+                      and snippet["turn_id"] != turn_id}
+        if not source_ids:
+            return None
+        marks = ",".join("?" for _ in source_ids)
+        source_turns = [json.loads(row[0]) for row in db.execute(
+            f"SELECT data FROM records WHERE kind='turn' AND id IN ({marks})", sorted(source_ids))]
+        source_turns = [source for source in source_turns
+                        if source.get("ordinal", -1) < turn.get("ordinal", float("inf"))]
+        source_ids = {source["id"] for source in source_turns}
+        if not source_ids:
+            return None
+        marks = ",".join("?" for _ in source_ids)
+        facts = [json.loads(row[0]) for row in db.execute(
             f"SELECT DISTINCT f.data FROM records f, json_each(f.data,'$.evidence') e "
-            f"WHERE f.kind='fact' AND json_extract(e.value,'$.source_turn_id') IN ({marks})",
-            candidate_ids)]
-        for row in rows:
-            if isinstance(row, dict) and row.get("id"):
-                facts_by_id.setdefault(row["id"], row)
-        current_words = _words(str(turn.get("user") or ""))
-        facts = sorted(facts_by_id.values(),
-                       key=lambda fact: (-len(_words(str(fact.get("text") or "")) & current_words),
-                                         str(fact.get("id"))))[:MAX_KNOWLEDGE_FACTS]
-        fact_turn_order, fact_turn_ids = [], set()
-        for fact in facts:
-            for evidence in fact.get("evidence", []):
-                member_id = str(evidence.get("source_turn_id") or "") if isinstance(evidence, dict) else ""
-                if member_id and member_id not in fact_turn_ids:
-                    fact_turn_ids.add(member_id)
-                    fact_turn_order.append(member_id)
-        ordered_ids = [item for item in fact_turn_order if item in candidate_ids]
-        ordered_ids.extend(item for item in candidate_ids if item not in ordered_ids and item in fact_turn_ids)
-        ordered_ids.extend(item for item in candidate_ids if item not in ordered_ids)
-        ordered_ids.extend(item for item in fact_turn_order if item not in ordered_ids)
-        turns, seen_turns = [], set()
-        for member_id in ordered_ids:
-            if member_id in seen_turns or len(turns) >= MAX_KNOWLEDGE_TURNS:
-                continue
-            snippet = snippets.get(member_id)
-            if snippet is not None:
-                messages = [{"role": message.get("role"), "text": str(message.get("text") or "")[:700]}
-                            for message in snippet.get("messages", []) if isinstance(message, dict)]
-                date = snippet.get("date")
-            else:
-                row = db.execute("SELECT data FROM records WHERE kind='turn' AND id=?", (member_id,)).fetchone()
-                if not row:
-                    continue
-                member = json.loads(row[0])
-                messages = [{"role": "user", "text": str(member.get("user") or "")[:700]},
-                            {"role": "assistant", "text": str(member.get("assistant") or "")[:700]}]
-                date = member.get("date")
-            if not messages:
-                continue
-            seen_turns.add(member_id)
-            turns.append({"turn_id": member_id, "date": date, "messages": messages})
-        if not turns:
+            f"WHERE f.kind='fact' AND json_extract(e.value,'$.source_turn_id') IN ({marks}) "
+            "ORDER BY f.id", sorted(source_ids))]
+        if not facts:
             return None
-        endpoint_ids = sorted({f.get(key) for f in facts for key in ("subject_id", "object_id") if f.get(key)})
+        endpoint_ids = sorted({fact.get(key) for fact in facts for key in ("subject_id", "object_id") if fact.get(key)})
         entities = {}
         if endpoint_ids:
             marks = ",".join("?" for _ in endpoint_ids)
             entities = {row["id"]: row for row in (json.loads(value[0]) for value in db.execute(
                 f"SELECT data FROM records WHERE kind='entity' AND id IN ({marks})", endpoint_ids))}
-        public_facts = []
-        for fact in facts:
-            subject = entities.get(fact.get("subject_id"), {})
-            obj = entities.get(fact.get("object_id"), {})
-            public_facts.append({
-                "fact_id": fact["id"],
-                "turn_ids": sorted({ev.get("source_turn_id") for ev in fact.get("evidence", [])
-                                    if isinstance(ev, dict) and ev.get("source_turn_id")}),
-                "subject": subject.get("name") or fact.get("subject_id"),
-                "predicate": fact.get("predicate") or "",
-                "object": obj.get("name") or fact.get("object_id"),
-                "text": fact.get("text") or "",
-                "valid_time": fact.get("valid_time"),
-            })
-        if not public_facts:
-            return None
-    return {"current": {"turn_id": turn_id, "date": turn.get("date"),
-                        "session_id": turn.get("session_id"),
-                        "user": str(turn.get("user") or "")[:1600]},
+        public_facts = [{
+            "fact_id": fact["id"],
+            "turn_ids": sorted({e.get("source_turn_id") for e in fact.get("evidence", [])
+                                if e.get("source_turn_id") in source_ids}),
+            "subject": entities.get(fact.get("subject_id"), {}).get("name") or fact.get("subject_id"),
+            "predicate": fact.get("predicate") or "",
+            "object": entities.get(fact.get("object_id"), {}).get("name") or fact.get("object_id"),
+            "text": fact.get("text") or "", "valid_time": fact.get("valid_time")}
+            for fact in facts]
+        turns = [{"turn_id": source["id"], "date": source.get("date"),
+                  "messages": [{"role": role, "text": source.get(role, "")}
+                               for role in ("user", "assistant")]}
+                 for source in sorted(source_turns, key=lambda t: (t.get("ordinal", -1), t["id"]))]
+    return {"scope": KNOWLEDGE_SCOPE,
+            "current": {"turn_id": turn_id, "date": turn.get("date"),
+                        "session_id": turn.get("session_id"), "user": turn.get("user", "")},
             "turns": turns, "facts": public_facts}
+
+
+def _scoped_pending(state):
+    return [item for item in state.get("knowledge_updates", []) if item.get("scope_version") == KNOWLEDGE_SCOPE]
 
 
 def _view(state, context, fingerprint):
@@ -318,7 +282,7 @@ def _view(state, context, fingerprint):
         keys = ("id", "fact_id", "turn_id", "user_turn_id", "session_id", "claim", "issue", "source", "current",
                 "options", "status", "createdAt", "updatedAt", "resolution")
         return {k: item[k] for k in keys if k in item}
-    pending_knowledge = sorted(state.get("knowledge_updates", []),
+    pending_knowledge = sorted(_scoped_pending(state),
                                key=lambda item: (item.get("createdAt", ""), item.get("id", "")), reverse=True)
     archived_knowledge = sorted(state.get("knowledge_archive", []),
                                 key=lambda item: (item.get("updatedAt", ""), item.get("id", "")), reverse=True)
@@ -379,19 +343,11 @@ def _knowledge_updates(response, payload, generated_at):
         try:
             if not isinstance(raw, dict):
                 continue
-            requested_turn = str(raw.get("turn_id") or "")
             requested_fact = str(raw.get("fact_id") or "")
             fact = next((item for item in facts if item.get("fact_id") == requested_fact), None)
             if fact is None:
-                fact = next((item for item in facts if requested_turn in item.get("turn_ids", [])), None)
-            if fact is None and requested_fact:
-                fact = next((item for item in facts
-                             if _normal(requested_fact) and _normal(requested_fact) in _normal(item.get("text", ""))), None)
-            if fact is None:
                 continue
             source_id = next((str(tid) for tid in fact.get("turn_ids", []) if str(tid) in turns), None)
-            if source_id is None and requested_turn in turns:
-                source_id = requested_turn
             if source_id is None:
                 continue
             source_turn = turns[source_id]
@@ -435,7 +391,8 @@ def _knowledge_updates(response, payload, generated_at):
                            "source": {"turn_id": source_id, "date": source_turn.get("date"),
                                       "text": source_text},
                            "current": current_triple, "options": options,
-                           "status": "pending", "createdAt": generated_at, "updatedAt": generated_at})
+                           "status": "pending", "scope_version": KNOWLEDGE_SCOPE,
+                           "createdAt": generated_at, "updatedAt": generated_at})
         except (ValueError, TypeError, KeyError):
             # A malformed correction must not discard the recap or suggestions.
             continue
@@ -452,6 +409,8 @@ def _validate(response, payload):
     recap = {"text": " ".join(_text(text, 2400).split()), "updatedAt": generated_at}
     todos = []
     historical = payload["context"]["historical"]
+    avoid_terms = [term for term in (payload.get("avoid_prompt_terms") or [])
+                   if isinstance(term, str) and term.strip()]
     for raw in response["todos"][:15]:
         try:
             if not isinstance(raw, dict):
@@ -468,9 +427,21 @@ def _validate(response, payload):
             action_key = _normal(_text(raw.get("action_key"), 160))
             if not action_key:
                 raise ValueError("Missing stable action key")
+            title = _text(raw.get("title"), TODO_TITLE_LIMIT)
+            reason = _text(raw.get("reason"), 600)
+            prompt = _text(raw.get("prompt"), TODO_PROMPT_LIMIT)
+            if TODO_PLACEHOLDER.search(prompt):
+                raise ValueError("Suggestion prompt contains a placeholder")
+            if len(prompt.split()) > TODO_PROMPT_WORDS:
+                raise ValueError("Suggestion prompt is too long")
+            if TODO_ASSISTANT_OFFER.search(reason):
+                raise ValueError("Suggestion comes from an assistant offer")
+            if any(re.search(r"(?<!\w)" + re.escape(term) + r"(?!\w)", value, re.IGNORECASE)
+                   for term in avoid_terms for value in (title, prompt)):
+                raise ValueError("Suggestion repeats a just-confirmed value")
             item = {"id": "todo_" + _hash(action_key)[:20], "action_key": action_key,
-                    "title": _text(raw.get("title"), 160), "reason": _text(raw.get("reason"), 600),
-                    "prompt": _text(raw.get("prompt"), 1200), "kind": kind, "status": "open",
+                    "title": title, "reason": reason,
+                    "prompt": prompt, "kind": kind, "status": "open",
                     "historical": historical, "updatedAt": generated_at}
             if not any(_same_action(item, prior) for prior in todos):
                 todos.append(item)
@@ -517,10 +488,41 @@ def _generate(repo, directory, prompt):
         store.db.close()
 
 
-def refresh_insights(repo, identifier, *, gateway=None):
+def _avoid_prompt_terms(state):
+    """Values from the most recent applied corrections that shell suggestions must not repeat."""
+    terms = []
+    for item in (state.get("knowledge_archive") or [])[-5:]:
+        if item.get("status") != "applied":
+            continue
+        triple = (item.get("resolution") or {}).get("triple") or {}
+        phrase = triple.get("object")
+        if not isinstance(phrase, str) or not phrase.strip():
+            continue
+        phrase = " ".join(phrase.split())
+        terms.append(phrase)
+        head = phrase.split()[0]
+        if head.endswith("s") and len(head) > 3 and head.casefold() not in STOPWORDS:
+            terms.append(head)
+            terms.append(head[:-1])
+        if " " not in phrase and phrase.endswith("s") and len(phrase) > 3:
+            terms.append(phrase[:-1])
+    seen, result = set(), []
+    for term in terms:
+        key = term.casefold()
+        if key not in seen:
+            seen.add(key)
+            result.append(term)
+    return result
+
+
+def refresh_insights(repo, identifier, *, gateway=None, force=False, include_knowledge=True):
     """POST refresh, synchronous. Concurrent requests share a lease, not model calls.
 
     gateway is a test seam implementing complete(kind, system, prompt, **kwargs).
+    force regenerates even when the turn context is unchanged, which is needed after
+    a knowledge update edits the graph without adding a turn.
+    include_knowledge=False refreshes suggestions after a resolved correction without
+    re-reading the same source interaction as another pending correction.
     Completed/dismissed actions are merged again after inference, so actions made
     while a model request is running cannot be overwritten by its stale snapshot.
     """
@@ -530,9 +532,9 @@ def refresh_insights(repo, identifier, *, gateway=None):
     with _lock(directory):
         state = _load(directory)
         request = state.get("request") or {}
-        if state.get("context_hash") == fingerprint or time.time() - request.get("started", 0) < LEASE_SECONDS:
+        if (not force and state.get("context_hash") == fingerprint) or time.time() - request.get("started", 0) < LEASE_SECONDS:
             return _view(state, payload["context"], fingerprint)
-        if state.get("error_hash") == fingerprint and time.time() - state.get("error_at", 0) < RETRY_SECONDS:
+        if not force and state.get("error_hash") == fingerprint and time.time() - state.get("error_at", 0) < RETRY_SECONDS:
             return _view(state, payload["context"], fingerprint)
         if not payload["original_turns"]:
             state.update(context_hash=fingerprint, recap=None, todos=[], updatedAt=_stamp())
@@ -542,12 +544,13 @@ def refresh_insights(repo, identifier, *, gateway=None):
         action_revision = state.get("action_revision", 0)
         prompt = {**payload, "existing_actions": [{k: t.get(k) for k in ("action_key", "title", "status")}
                                                   for t in existing[-60:]]}
-        knowledge_candidates = _knowledge_candidates(directory, payload)
-        if knowledge_candidates:
-            prompt["knowledge_candidates"] = knowledge_candidates
-            prompt["existing_knowledge_updates"] = [
-                {k: item.get(k) for k in ("fact_id", "claim", "status")}
-                for item in (state.get("knowledge_updates", []) + state.get("knowledge_archive", []))[-30:]]
+        avoid_terms = _avoid_prompt_terms(state)
+        if avoid_terms:
+            prompt["avoid_prompt_terms"] = avoid_terms
+        if include_knowledge:
+            knowledge_candidates = _knowledge_candidates(directory, payload)
+            if knowledge_candidates:
+                prompt["knowledge_candidates"] = knowledge_candidates
         if state.get("error_hash") == fingerprint:
             # A user retry must not be trapped on the same invalid cached output.
             prompt["retry_token"] = request_id
@@ -608,6 +611,10 @@ def refresh_insights(repo, identifier, *, gateway=None):
                     fresh.append(item)
                 for rank, item in enumerate(fresh, 1):
                     item["rank"] = rank
+                obsolete = [item for item in state.get("knowledge_updates", [])
+                            if item.get("scope_version") != KNOWLEDGE_SCOPE]
+                state.setdefault("knowledge_obsolete", []).extend(obsolete)
+                state["knowledge_updates"] = _scoped_pending(state)
                 known_knowledge = {(item.get("fact_id"), _normal(item.get("claim", "")))
                                    for item in state.get("knowledge_updates", []) + state.get("knowledge_archive", [])}
                 pending_knowledge = list(state.get("knowledge_updates", []))
@@ -687,23 +694,27 @@ def _triple_patch(value):
     return patch, fields
 
 
-def resolve_knowledge_update(repo, identifier, update_id, resolution, option_id=None, custom=None):
+def resolve_knowledge_update(repo, identifier, update_id, resolution, option_id=None, custom=None,
+                             *, refresh=True, gateway=None):
     """Apply one user-approved KG correction or dismiss the pending knowledge update.
 
     The insight store is updated only after the graph edit succeeds. Existing fact
     evidence is kept; subject/object names are resolved to existing entities, and a
     genuinely new name is admitted as an entity with its own embedding.
+    After the decision, TODOs are regenerated because the graph changed without a
+    new turn: suggestions must reflect the confirmed triple, not the pending claim.
     """
     if resolution not in ("applied", "dismissed"):
         raise ValueError("Knowledge update resolution must be applied or dismissed")
     directory = Path(repo.directory(identifier))
     payload, fingerprint = _context(directory)
+    done_inline = False
     with _lock(directory):
         state = _load(directory)
-        item = next((row for row in state.get("knowledge_updates", [])
+        item = next((row for row in _scoped_pending(state)
                      if row.get("id") == update_id), None)
         if item is None:
-            raise ValueError("Knowledge update does not exist or is already resolved")
+            raise ValueError("Knowledge update is unavailable or outdated. Refresh conversation insights")
         if resolution == "dismissed":
             state["knowledge_updates"] = [row for row in state.get("knowledge_updates", [])
                                           if row.get("id") != update_id]
@@ -711,36 +722,49 @@ def resolve_knowledge_update(repo, identifier, update_id, resolution, option_id=
                 {**item, "status": "dismissed", "updatedAt": _stamp(),
                  "resolution": {"choice": "dismissed", "at": _stamp()}})
             state["updatedAt"] = _stamp()
+            state["context_hash"] = None
             _save(directory, state)
-            return _view(state, payload["context"], fingerprint)
-        chosen = None
-        if option_id:
-            chosen = next((option for option in item.get("options", [])
-                           if option.get("id") == option_id), None)
-            if chosen is None:
-                raise ValueError("That correction option no longer exists")
-            patch, triple = _triple_patch(chosen)
-            choice = option_id
+            done_inline = True
         else:
-            patch, triple = _triple_patch(custom)
-            choice = "custom"
-    revision = _graph_revision(directory)
-    try:
-        repo.revise(identifier, "fact", item["fact_id"], patch, revision)
-    except Exception as error:
-        # A background commit can advance the revision between our read and the
-        # conditional edit. Retry once only for that explicit race.
-        from .web_memory import Conflict
-        if not isinstance(error, Conflict) or "Memory changed" not in str(error):
-            raise
-        repo.revise(identifier, "fact", item["fact_id"], patch, _graph_revision(directory))
+            chosen = None
+            if option_id:
+                chosen = next((option for option in item.get("options", [])
+                               if option.get("id") == option_id), None)
+                if chosen is None:
+                    raise ValueError("That correction option no longer exists")
+                patch, triple = _triple_patch(chosen)
+                choice = option_id
+            else:
+                patch, triple = _triple_patch(custom)
+                choice = "custom"
+    if not done_inline:
+        revision = _graph_revision(directory)
+        confirmation = {"update_id": item["id"], "user_turn_id": item.get("user_turn_id"), "claim": item.get("claim")}
+        try:
+            repo.revise(identifier, "fact", item["fact_id"], patch, revision, confirmation=confirmation)
+        except Exception as error:
+            # A background commit can advance the revision between our read and the
+            # conditional edit. Retry once only for that explicit race.
+            from .web_memory import Conflict
+            if not isinstance(error, Conflict) or "Memory changed" not in str(error):
+                raise
+            repo.revise(identifier, "fact", item["fact_id"], patch, _graph_revision(directory), confirmation=confirmation)
+        with _lock(directory):
+            state = _load(directory)
+            state["knowledge_updates"] = [row for row in state.get("knowledge_updates", [])
+                                          if row.get("id") != update_id]
+            state.setdefault("knowledge_archive", []).append(
+                {**item, "status": "applied", "updatedAt": _stamp(),
+                 "resolution": {"choice": choice, "triple": triple, "at": _stamp()}})
+            state["updatedAt"] = _stamp()
+            state["context_hash"] = None
+            _save(directory, state)
+    if refresh:
+        try:
+            return refresh_insights(repo, identifier, gateway=gateway, force=True,
+                                    include_knowledge=False)
+        except Exception:
+            pass
     with _lock(directory):
         state = _load(directory)
-        state["knowledge_updates"] = [row for row in state.get("knowledge_updates", [])
-                                      if row.get("id") != update_id]
-        state.setdefault("knowledge_archive", []).append(
-            {**item, "status": "applied", "updatedAt": _stamp(),
-             "resolution": {"choice": choice, "triple": triple, "at": _stamp()}})
-        state["updatedAt"] = _stamp()
-        _save(directory, state)
-        return _view(state, payload["context"], fingerprint)
+    return _view(state, payload["context"], fingerprint)

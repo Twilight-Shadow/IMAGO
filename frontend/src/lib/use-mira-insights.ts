@@ -30,8 +30,8 @@ export type MiraInsights = {
   updatedAt: string; stale: boolean; status: "empty" | "ready" | "refreshing" | "error" | "disabled"; error?: string;
 };
 
-// Recap generation stays off while testing; TODO suggestions and knowledge checks are live.
-export const RECAP_ENABLED = false;
+// Recap and TODO/Knowledge Update are backed by the live insights API.
+export const RECAP_ENABLED = true;
 export const DISABLED_RECAP = "Recap generation is temporarily disabled while testing.";
 
 /** Insights are cached by recent conversation context, separate from retrieval and answering. */
