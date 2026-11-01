@@ -74,10 +74,20 @@ def evaluate_scenario(memory, dataset_root, progress=None):
                               "prediction": answer, "status": "ok", "trace": trace}
                 failures = 0
             except Exception as exc:
-                prediction = {"id": qid, "number": number, "question": qa["question"],
-                              "prediction": "", "status": "error", "error_type": type(exc).__name__,
-                              "reason": str(exc)[:300]}
-                failures += 1
+                # The benchmark scores the answer text, not our field protocol. When the reader
+                # replies with prose instead of an Answer: line, score that prose rather than
+                # dropping the question; the raw output is already saved by memory.answer.
+                raw = (store.get("reader_output", qid) or {}).get("raw_output", "")
+                if type(exc).__name__ == "ValueError" and "nonempty final Answer" in str(exc) and raw.strip():
+                    prediction = {"id": qid, "number": number, "question": qa["question"],
+                                  "prediction": raw.strip(), "status": "ok", "unlabeled_answer": True,
+                                  "trace": {}}
+                    failures = 0
+                else:
+                    prediction = {"id": qid, "number": number, "question": qa["question"],
+                                  "prediction": "", "status": "error", "error_type": type(exc).__name__,
+                                  "reason": str(exc)[:300]}
+                    failures += 1
             store.put("evaluation_prediction", qid, prediction)
             write_json(output / "predictions" / f"{number:03d}.json", prediction)
         # Scoring is downstream of the saved prediction and cannot affect prompts.
