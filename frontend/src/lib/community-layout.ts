@@ -1,16 +1,17 @@
 /** Readable layout of one ECHO community: every entity with its full name, every relation labelled.
  *  A deterministic force layout (edges as springs, nodes repel) followed by label-overlap removal. */
 import type { CommunityEdge, CommunityNode } from "./evidence-notes";
+import { MMKG_STYLE } from "./graph-style";
 
-export const LABEL_FONT = 12, LABEL_LINE = 15, EDGE_FONT = 10.5, EDGE_LINE = 13;
+export const LABEL_FONT = MMKG_STYLE.labelSize, LABEL_LINE = 29, EDGE_FONT = 14, EDGE_LINE = 18;
 const CHAR = 0.56;                 // average glyph width relative to the font size
-const DOT = 5, CROP_W = 30, CROP_H = 24, GAP = 4;
+const DOT = 7, CROP_W = 30, CROP_H = 24, GAP = 4;
 
 export type PlacedNode = CommunityNode & {
   x: number; y: number; seed: boolean; lines: string[]; crop?: { image_id: string; crop_id: string };
   box: { x: number; y: number; w: number; h: number };
 };
-export type PlacedEdge = { key: string; a: PlacedNode; b: PlacedNode; lines: string[]; arrow: "ab" | "ba" | null; title: string };
+export type PlacedEdge = { key: string; a: PlacedNode; b: PlacedNode; lines: string[]; arrow: "ab" | "ba" | null; title: string; bend: number; relation: string; kind?: string };
 export type CommunityLayout = { nodes: PlacedNode[]; edges: PlacedEdge[]; width: number; height: number };
 
 /** Greedy word wrap at an approximate pixel width; words longer than a line are split. */
@@ -36,8 +37,9 @@ const textWidth = (lines: string[], font: number) => Math.max(...lines.map((l) =
 export function layoutCommunity(entities: CommunityNode[], seeds: Set<string>, edges: CommunityEdge[],
   crops: Record<string, { image_id: string; crop_id: string }[]>): CommunityLayout {
   const n = entities.length;
+  if (!n) return { nodes: [], edges: [], width: 400, height: 300 };
   const nodes: PlacedNode[] = entities.map((node, i) => {
-    const lines = wrap(node.name, 150, LABEL_FONT);
+    const lines = [node.name.length > 24 ? node.name.slice(0, 23) + "…" : node.name];
     const crop = crops[node.id]?.[0];
     const w = Math.max(textWidth(lines, LABEL_FONT), crop ? CROP_W : 0, DOT * 2) + 8;
     const h = (crop ? CROP_H + GAP : 0) + DOT * 2 + GAP + lines.length * LABEL_LINE + 4;
@@ -106,10 +108,21 @@ export function layoutCommunity(entities: CommunityNode[], seeds: Set<string>, e
     }
     if (!moved) break;
   }
-  const placedEdges: PlacedEdge[] = springs.map(({ a, b, relations, directions, texts }) => ({
-    key: `${a.id}|${b.id}`, a, b, lines: wrap(relations.join(" / "), 130, EDGE_FONT),
-    arrow: directions.size === 1 ? (directions.has("ab") ? "ab" : "ba") : null, title: texts.join("\n"),
-  }));
+  // Preserve each original relationship and its direction; parallel edges fan out like the MMKG.
+  const placedEdges: PlacedEdge[] = edges.flatMap((edge, position) => {
+    const a = index.get(edge.subject), b = index.get(edge.object);
+    return a && b ? [{ key: `${edge.id}:${position}`, a, b, lines: wrap(edge.relation, 200, EDGE_FONT),
+      arrow: edge.directed === false ? null : "ab" as const, title: edge.text || edge.relation,
+      relation: edge.relation, kind: edge.kind, bend: 0 }] : [];
+  });
+  const parallel = new Map<string, PlacedEdge[]>();
+  for (const edge of placedEdges) {
+    const key = [edge.a.id, edge.b.id].sort().join("|");
+    parallel.set(key, [...(parallel.get(key) ?? []), edge]);
+  }
+  for (const group of parallel.values()) group.forEach((edge, i) => {
+    edge.bend = (i - (group.length - 1) / 2) * 34 * (edge.a.id <= edge.b.id ? 1 : -1);
+  });
   // Normalise to a padded positive frame that also holds the edge labels.
   const xs: number[] = [], ys: number[] = [];
   for (const node of nodes) { xs.push(node.box.x, node.box.x + node.box.w); ys.push(node.box.y, node.box.y + node.box.h); }

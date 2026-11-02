@@ -429,13 +429,31 @@ class Repository:
                 db.execute("UPDATE records SET data=? WHERE kind=? AND id=?", (updated, kind, key))
 
     def graph(self, identifier):
+        from echo.graph import build, community_associations
+
         directory = self.directory(identifier)
         with contextlib.closing(connect(directory / "memory.sqlite3")) as db:
             db.execute("BEGIN")
             graph = load_graph(db)
-            turns = [json.loads(row[0]) for row in db.execute("SELECT data FROM records WHERE kind='turn' ORDER BY rowid")]
+            # Reuse ECHO's exact training/inference topology, including its blocked
+            # speaker rules. Row order must match Store.all(), including hub ties.
+            # Image features are irrelevant to membership and need not be converted.
+            records = {kind: {} for kind in ("entity", "fact", "episode", "image", "alignment", "turn", "commit")}
+            for kind, key in db.execute(
+                    "SELECT kind,id FROM records WHERE kind IN ('entity','fact','episode') ORDER BY rowid"):
+                records[kind][key] = graph[kind][key]
+            for kind, data in db.execute(
+                    "SELECT kind,data FROM records WHERE kind IN ('turn','commit') ORDER BY rowid"):
+                row = json.loads(data)
+                records[kind][row["id"]] = row
+            topology = build(records)
+            turns = list(records["turn"].values())
+            shown = {kind: [without_vectors(row) for row in rows.values()]
+                     for kind, rows in graph.items() if kind != "decision"}
+            shown["groups"] = [topology.ref(i) for i in range(topology.n_ent, topology.n_nodes)]
+            shown["associations"] = community_associations(topology, range(topology.n_nodes))
             return {"memory": self.info(identifier), "revision": meta(db, "revision", 0),
-                "graph": {kind: [without_vectors(row) for row in rows.values()] for kind, rows in graph.items() if kind != "decision"},
+                "graph": shown,
                 "turns": [{"id": t["id"], "date": t.get("date"), "session_id": t.get("session_id"),
                            "summary": t.get("user", "")[:160]} for t in turns]}
 
@@ -455,7 +473,14 @@ class Repository:
     def asset(self, identifier, image_id, crop_id=None):
         directory = self.directory(identifier)
         with contextlib.closing(connect(directory / "memory.sqlite3")) as db:
-            image = record(db, "image", image_id)
+            try:
+                image = record(db, "image", image_id)
+            except ValueError:
+                # A completed chat may still be in its interaction cache. Its original
+                # attachment is usable before graph extraction; regions require a graph record.
+                if crop_id:
+                    raise
+                image = record(db, "image_cache", image_id)
             item = next((c for c in image.get("crops", []) if c["id"] == crop_id), None) if crop_id else image
             if item is None:
                 raise ValueError("Image region does not exist")

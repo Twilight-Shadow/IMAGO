@@ -2,8 +2,85 @@
 from collections import Counter, defaultdict
 from .util import quote_spans, write_json
 from .speakers import dialogue_message, speaker_name
-from .context import QA_CONTEXT_VERSION, message_text
+from .context import message_text
 from .invariants import fact_support_errors, fact_supported_entity_ids
+
+
+QA_CONTEXT_VERSIONS = {None, "retrieved-sources-only-v1", "session-cache-v2"}
+
+
+def session_cache_errors(trace, current, turns):
+    """Validate the v2 cache against original turns, independently of packet construction."""
+    if trace.get("qa_context_version") != "session-cache-v2":
+        return []
+    errors = []
+    session = current.get("session_id")
+    if trace.get("query_session_id") != session:
+        errors.append("query session differs from current interaction")
+    pending = trace.get("pending_turn_ids", [])
+    if not isinstance(pending, list) or any(not isinstance(tid, str) for tid in pending):
+        return errors + ["invalid pending interaction ids"]
+    if len(pending) != len(set(pending)):
+        errors.append("duplicate pending interaction")
+    for tid in pending:
+        turn = turns.get(tid)
+        if not turn or turn.get("ordinal", current["ordinal"]) >= current["ordinal"]:
+            errors.append("pending interaction is missing or not before current interaction")
+        elif not session or turn.get("session_id") != session:
+            errors.append("pending interaction belongs to another session")
+    retrieved = {s["turn_id"] for s in trace.get("background", [])}
+    retrieved.update(s["turn_id"] for s in (trace.get("echo") or {}).get("background", []))
+    expected = sorted((turns[tid] for tid in pending if tid in turns and tid not in retrieved),
+                      key=lambda turn: (turn["ordinal"], turn["id"]))
+    all_pending = sorted((turns[tid] for tid in pending if tid in turns),
+                         key=lambda turn: (turn["ordinal"], turn["id"]))
+    pending_images = [a for turn in all_pending for a in turn["user_images"] + turn["assistant_images"]]
+    if "session_cache_images" in trace:
+        if not trace["session_cache_images"]:
+            errors.append("empty session cache images must be omitted")
+        elif trace["session_cache_images"] != pending_images:
+            errors.append("session cache images differ from original pending attachments")
+    elif any(turn["id"] in retrieved and (turn["user_images"] or turn["assistant_images"])
+             for turn in all_pending):
+        errors.append("missing session cache images for a retrieved pending interaction")
+    cache = trace.get("interaction_cache")
+    if not isinstance(cache, dict) or not cache.get("turns"):
+        if "interaction_cache" in trace:
+            errors.append("empty interaction cache must be omitted")
+        if expected:
+            errors.append("missing current-session interaction cache")
+        return errors
+    if cache.get("session_id") != session or not session:
+        errors.append("interaction cache belongs to another session")
+    snippets = cache["turns"]
+    if not isinstance(snippets, list) or any(not isinstance(s, dict) for s in snippets):
+        return errors + ["invalid interaction cache turns"]
+    if [s.get("turn_id") for s in snippets] != [t["id"] for t in expected]:
+        errors.append("interaction cache differs from pending interactions minus retrieved sources")
+    images = []
+    for snippet in snippets:
+        turn = turns.get(snippet.get("turn_id"))
+        if not turn:
+            errors.append("interaction cache source is missing")
+            continue
+        if (not session or turn.get("session_id") != session
+                or turn["ordinal"] >= current["ordinal"]):
+            errors.append("interaction cache source is outside current session history")
+        if any(snippet.get(key) != turn.get(key) for key in ("session_id", "date", "ordinal")):
+            errors.append("interaction cache source metadata was changed")
+        if snippet.get("date_precision", "day") != turn.get("date_precision", "day"):
+            errors.append("interaction cache source date precision was changed")
+        messages = [{**dialogue_message(turn, role), "span": [0, len(turn[role])]}
+                    for role in ("user", "assistant")]
+        if snippet.get("messages") != messages:
+            errors.append("interaction cache source messages were cropped or changed")
+        attachments = turn["user_images"] + turn["assistant_images"]
+        if snippet.get("attachments", []) != attachments:
+            errors.append("interaction cache source attachments were changed")
+        images.extend(attachments)
+    if cache.get("images", []) != images:
+        errors.append("interaction cache images differ from original attachments")
+    return errors
 
 
 def audit_store(store):
@@ -56,8 +133,10 @@ def audit_store(store):
             for pid in trace["pending_turn_ids"]:
                 if turns[pid]["user"] not in trace["qa_context"] or turns[pid]["assistant"] not in trace["qa_context"]:
                     errors.append({"kind": "missing_pending_qa", "turn": current["id"], "pending": pid})
-        elif context_version != QA_CONTEXT_VERSION:
+        elif context_version not in QA_CONTEXT_VERSIONS:
             errors.append({"kind": "unknown_qa_context_version", "turn": current["id"]})
+        errors.extend({"kind": "session_cache", "turn": current["id"], "reason": reason}
+                      for reason in session_cache_errors(trace, current, turns))
         # Only an answered turn with echo_enabled may execute ECHO, and only for the route it requested;
         # without seeds ECHO falls back to the fact branch.
         executed = trace["executed_route"]

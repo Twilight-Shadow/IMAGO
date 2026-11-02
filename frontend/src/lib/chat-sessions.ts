@@ -30,6 +30,6 @@ export function historyMessages(history: SessionHistory, memoryId: string): Chat
     role: message.role,
     text: message.text,
     time: message.date,
-    images: message.images.map((image) => ({ id: image.id, name: image.id, src: memoryAsset(memoryId, image.id) })),
+    images: message.images.map((image) => ({ id: image.id, name: image.id, src: image.src ?? memoryAsset(memoryId, image.id) })),
   }));
 }

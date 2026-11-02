@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-export function GraphViewport({ children, width, height, expanded = false, resetKey = "", focus, fit = false, viewHeight = 420 }: {
-  children: ReactNode; width: number; height: number; expanded?: boolean; resetKey?: string;
+export function GraphViewport({ children, width, height, expanded = false, resetKey = "", focus, fit = false, viewHeight = 420, surface = "grid" }: {
+  children: ReactNode | ((scale: number) => ReactNode); width: number; height: number; expanded?: boolean; resetKey?: string;
   focus?: { x: number; y: number; width: number; height: number };
   /** Start (and reset) with the whole content centred, scaled down only when it does not fit. */
-  fit?: boolean; viewHeight?: number;
+  fit?: boolean; viewHeight?: number; surface?: "grid" | "plain";
 }) {
   const host = useRef<HTMLDivElement>(null);
   const [transform, setTransform] = useState({ x: 20, y: 20, scale: 1 });
@@ -26,10 +26,28 @@ export function GraphViewport({ children, width, height, expanded = false, reset
   const home = useCallback(() => {
     const box = host.current?.getBoundingClientRect();
     if (!fit || !box) return { x: 20, y: 20, scale: 1 };
-    const scale = Math.max(0.3, Math.min(1, (box.width - 24) / width, (box.height - 24) / height));
+    if (box.width <= 0 || box.height <= 0) return current.current;
+    const scale = Math.max(surface === "plain" ? 0.08 : 0.3, Math.min(1, (box.width - 24) / width, (box.height - 24) / height));
     return { scale, x: (box.width - width * scale) / 2, y: Math.max(12, (box.height - height * scale) / 2) };
-  }, [fit, width, height]);
+  }, [fit, width, height, surface]);
   useLayoutEffect(() => { setTransform(home()); }, [resetKey, home]);
+  useEffect(() => {
+    const element = host.current;
+    if (!element || surface !== "plain") return;
+    let previous = { width: 0, height: 0 };
+    const observer = new ResizeObserver(([entry]) => {
+      const box = entry.contentRect;
+      if (box.width <= 0 || box.height <= 0) return;
+      if (!previous.width) setTransform(home());
+      else {
+        const dx = (box.width - previous.width) / 2, dy = (box.height - previous.height) / 2;
+        setTransform((before) => ({ ...before, x: before.x + dx, y: before.y + dy }));
+      }
+      previous = { width: box.width, height: box.height };
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [home, surface]);
   useEffect(() => {
     const element = host.current;
     if (!element) return;
@@ -54,10 +72,10 @@ export function GraphViewport({ children, width, height, expanded = false, reset
     setTransform({ scale, x: box.width / 2 - (focus.x + focus.width / 2) * scale, y: box.height / 2 - (focus.y + focus.height / 2) * scale });
   }
 
-  return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] bg-[#F2F2F3] ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
+  return <div className={`relative overflow-hidden rounded-lg border border-[#DADBDD] ${surface === "plain" ? "bg-white" : "bg-[#F2F2F3]"} ${expanded ? "h-full min-h-0" : ""}`} style={expanded ? undefined : { height: viewHeight }}>
     <div ref={host} aria-label="Memory graph canvas" tabIndex={0} data-small-scale={transform.scale < 0.55}
       className={`absolute inset-0 touch-none select-none overflow-hidden outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#B7A58F] data-[small-scale=true]:[&_[data-node-label]]:hidden ${isDragging ? "cursor-grabbing" : "cursor-grab"}`}
-      style={{ backgroundImage: "radial-gradient(#0000001a 1px, transparent 1px)", backgroundSize: "20px 20px" }}
+      style={surface === "grid" ? { backgroundImage: "radial-gradient(#0000001a 1px, transparent 1px)", backgroundSize: "20px 20px" } : undefined}
       onPointerDown={(event) => {
         if (event.button !== 0 || (event.target as Element).closest('[role="button"], button, input')) return;
         event.currentTarget.setPointerCapture(event.pointerId);
@@ -80,7 +98,7 @@ export function GraphViewport({ children, width, height, expanded = false, reset
           setTransform((old) => ({ ...old, x: old.x + (event.key === "ArrowLeft" ? 50 : event.key === "ArrowRight" ? -50 : 0), y: old.y + (event.key === "ArrowUp" ? 50 : event.key === "ArrowDown" ? -50 : 0) }));
         }
       }}>
-      <div data-graph-transform style={{ position: "absolute", width, height, transformOrigin: "0 0", transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}>{children}</div>
+      <div data-graph-transform style={{ position: "absolute", width, height, transformOrigin: "0 0", transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}>{typeof children === "function" ? children(transform.scale) : children}</div>
     </div>
     <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#D4D6D8] bg-[#F4F4F5]/95 p-1 shadow-lg">
       <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">−</button>

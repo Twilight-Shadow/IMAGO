@@ -1,11 +1,10 @@
 "use client";
 
-import { useId, useMemo, useRef, useState } from 'react';
+import { useState } from 'react';
 import type { EvidenceKind } from '@/lib/mock';
 import { memoryAsset } from '@/lib/memory-api';
-import { buildNotes, noteDate, type CommunityEdge, type CommunityNote, type EvidenceTurn, type FactualNote, type RetrievalEvidence } from '@/lib/evidence-notes';
-import { EDGE_FONT, EDGE_LINE, LABEL_FONT, LABEL_LINE, layoutCommunity, type PlacedNode } from '@/lib/community-layout';
-import { GraphViewport } from './GraphViewport';
+import { buildNotes, noteDate, type CommunityNote, type EvidenceTurn, type FactualNote, type RetrievalEvidence } from '@/lib/evidence-notes';
+import { CommunityGraph } from './CommunityGraph';
 import { ImageLightbox, type PreviewImage } from './ImageLightbox';
 
 type NoteEvents = { highlighted: boolean; onHover: (id: string | null) => void; onImage: (image: PreviewImage) => void };
@@ -20,8 +19,8 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
       </div>;
     })}</div>
     {!!turn.images.length && <div className="ml-6 mt-3 space-y-2">{turn.images.map((image) => {
-      const showImage = !!memoryId && image.stored && shown.has(image.id);
-      const src = showImage ? memoryAsset(memoryId!, image.id) : '';
+      const showImage = (!!image.src || !!memoryId) && image.stored && shown.has(image.id);
+      const src = showImage ? image.src ?? memoryAsset(memoryId!, image.id) : '';
       return <figure key={image.id} data-evidence-image={image.id} className="space-y-1.5">
         {showImage && <button type="button" aria-label="Open conversation image" onClick={() => onImage({ src, caption: image.caption || "Conversation image" })} className="block w-full overflow-hidden rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A1A1AA]">
           {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -56,103 +55,22 @@ function ConversationNote({ note, evidence, memoryId, highlighted, onHover, onIm
   </article>;
 }
 
-type Point = { x: number; y: number };
-
-function CommunityGraph({ note, edges, crops, memoryId, onImage }: { note: CommunityNote; edges: CommunityEdge[]; crops: Record<string, { image_id: string; crop_id: string }[]>; memoryId: string | null; onImage: (image: PreviewImage) => void }) {
-  const markerId = useId().replace(/:/g, '');
-  // Membership arrows communicate group → entity; the inference graph stays undirected.
-  const layout = useMemo(() => layoutCommunity(note.entities, note.seeds,
-    edges.map((edge) => edge.kind === 'association' || edge.relation === 'associate with' ? { ...edge, directed: true } : edge),
-    memoryId ? crops : {}), [note, edges, crops, memoryId]);
-  const [selectedEdge, setSelectedEdge] = useState<string | null>(null);
-  // Nodes can be dragged; edges and labels follow. A click on a thumbnail (no drag) opens the image.
-  const svg = useRef<SVGSVGElement>(null);
-  const [moved, setMoved] = useState<Record<string, Point>>({});
-  const drag = useRef<{ id: string; pointer: number; offset: Point; start: Point; travelled: boolean; crop: PreviewImage | null } | null>(null);
-  const at = (node: PlacedNode): Point => moved[node.id] ?? node;
-  const toSvg = (event: React.PointerEvent): Point | null => {
-    const matrix = svg.current?.getScreenCTM();
-    if (!matrix) return null;
-    const p = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
-    return { x: p.x, y: p.y };
-  };
-  function grab(event: React.PointerEvent<SVGGElement>, node: PlacedNode, crop: PreviewImage | null) {
-    const p = toSvg(event);
-    if (event.button !== 0 || !p) return;
-    event.stopPropagation();                         // the canvas pans only from empty space
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const pos = at(node);
-    drag.current = { id: node.id, pointer: event.pointerId, offset: { x: pos.x - p.x, y: pos.y - p.y }, start: { x: event.clientX, y: event.clientY },
-      travelled: false, crop: (event.target as Element).closest('[data-crop]') ? crop : null };
-  }
-  function follow(event: React.PointerEvent<SVGGElement>) {
-    const d = drag.current, p = toSvg(event);
-    if (!d || d.pointer !== event.pointerId || !p) return;
-    if (Math.hypot(event.clientX - d.start.x, event.clientY - d.start.y) > 3) d.travelled = true;
-    if (d.travelled) setMoved((old) => ({ ...old, [d.id]: { x: p.x + d.offset.x, y: p.y + d.offset.y } }));
-  }
-  function release(event: React.PointerEvent<SVGGElement>) {
-    const d = drag.current;
-    if (!d || d.pointer !== event.pointerId) return;
-    drag.current = null;
-    if (!d.travelled && d.crop) onImage(d.crop);
-  }
-  return <GraphViewport width={layout.width} height={layout.height} fit resetKey={note.entities.map((e) => e.id).join('|')} viewHeight={Math.min(460, Math.max(260, layout.height + 40))}>
-    <svg ref={svg} width={layout.width} height={layout.height} overflow="visible" role="img" aria-label="ECHO community: entities, episodes, segments and their connections">
-      <defs><marker id={markerId} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10" fill="none" stroke="#9AA4AD" strokeWidth="1.6" /></marker></defs>
-      {layout.edges.map((edge) => {
-        const a = at(edge.a), b = at(edge.b);
-        const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1, gap = 8;
-        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
-        const association = edge.lines.join(" ") === "associate with";
-        return <g key={edge.key} className="group cursor-pointer" style={{ outline: "none" }} tabIndex={association ? 0 : undefined}
-          role={association ? "button" : undefined} aria-pressed={association ? selectedEdge === edge.key : undefined}
-          aria-label={association ? edge.title : undefined} data-edge-kind={association ? "association" : "fact"}
-          data-arrow-target={association ? (edge.a.kind === 'entity' ? edge.a.id : edge.b.id) : undefined}
-          onPointerDown={association ? (event) => { event.stopPropagation(); event.preventDefault(); } : undefined}
-          onClick={association ? () => setSelectedEdge((old) => old === edge.key ? null : edge.key) : undefined}
-          onKeyDown={association ? (event) => {
-            if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); event.stopPropagation(); setSelectedEdge((old) => old === edge.key ? null : edge.key); }
-            else if (event.key === 'Escape') { event.stopPropagation(); setSelectedEdge(null); }
-          } : undefined}>
-          <title>{edge.title}</title>
-          {association && <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="transparent" strokeWidth="12" />}
-          <line x1={a.x + dx / d * gap} y1={a.y + dy / d * gap} x2={b.x - dx / d * gap} y2={b.y - dy / d * gap} stroke={association && selectedEdge === edge.key ? '#8D6E52' : '#9AA4AD'} strokeWidth={association && selectedEdge === edge.key ? 1.8 : 1.2}
-            markerEnd={edge.arrow === 'ab' ? `url(#${markerId})` : undefined} markerStart={edge.arrow === 'ba' ? `url(#${markerId})` : undefined} />
-          <text className={association && selectedEdge !== edge.key ? "pointer-events-none opacity-0 group-hover:opacity-100 group-focus:opacity-100" : "pointer-events-none"} x={mx} y={my - (edge.lines.length - 1) * EDGE_LINE / 2} textAnchor="middle" dominantBaseline="middle" fontSize={EDGE_FONT} fill="#4B5560" stroke="#F2F2F3" strokeWidth="4" strokeLinejoin="round" paintOrder="stroke">
-            {edge.lines.map((line, i) => <tspan key={i} x={mx} dy={i ? EDGE_LINE : 0}>{line}</tspan>)}
-          </text></g>;
-      })}
-      {layout.nodes.map((node) => {
-        const { x, y } = at(node);
-        const crop = node.crop && memoryId ? { src: memoryAsset(memoryId, node.crop.image_id, node.crop.crop_id), caption: `${node.name} · region of image ${node.crop.image_id}` } : null;
-        return <g key={node.id} data-community-node={node.kind} data-community-node-id={node.id} className="cursor-grab active:cursor-grabbing" onPointerDown={(event) => grab(event, node, crop)} onPointerMove={follow} onPointerUp={release} onPointerCancel={() => { drag.current = null; }}>
-          <title>{`${node.name} · score ${node.score.toFixed(3)}${node.seed ? ' · seed' : ''}`}</title>
-          {crop && <g data-crop role="button" tabIndex={0} aria-label={`Open visual reference for ${node.name}`} onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onImage(crop); } }} className="outline-none focus-visible:opacity-70">
-            <rect x={x - 15} y={y - 35} width="30" height="24" rx="3" fill="#E9E5DD" stroke={node.seed ? '#E8A33D' : '#D8BA83'} />
-            <image href={crop.src} x={x - 14} y={y - 34} width="28" height="22" preserveAspectRatio="xMidYMid meet" />
-          </g>}
-          {node.kind === 'entity'
-            ? <circle cx={x} cy={y} r={node.seed ? 5 : 4} fill={node.seed ? '#E8A33D' : '#3E9C86'} />
-            : <rect x={x - 5} y={y - 5} width="10" height="10" rx={node.kind === 'segment' ? 2 : 0}
-              transform={node.kind === 'episode' ? `rotate(45 ${x} ${y})` : undefined} fill={node.seed ? '#E8A33D' : node.kind === 'segment' ? '#6685B4' : '#9375AD'} />}
-          <circle cx={x} cy={y} r="11" fill="transparent" />
-          <text x={x} y={y + 10} textAnchor="middle" dominantBaseline="hanging" fontSize={LABEL_FONT} fontWeight={node.seed ? 600 : 400} fill={node.seed ? '#9A5B0A' : '#1F2328'}>
-            {node.lines.map((line, i) => <tspan key={i} x={x} dy={i ? LABEL_LINE : 0}>{line}</tspan>)}
-          </text></g>;
-      })}
-    </svg>
-  </GraphViewport>;
+function InteractionCache({ cache, memoryId, onImage }: { cache: NonNullable<RetrievalEvidence['interaction_cache']>; memoryId: string | null; onImage: (image: PreviewImage) => void }) {
+  if (!cache.turns.length) return null;
+  const shown = new Set(cache.images);
+  return <section aria-label="Interaction cache" data-cache-session={cache.session_id} className="overflow-hidden rounded-xl border border-[#E4E4E7] bg-[#FAFAFA]">
+    <header className="border-b border-[#E4E4E7] px-4 py-3 text-[11px] font-medium text-[#52525B]">Interaction cache · Current chat</header>
+    <div className="px-4">{cache.turns.map((turn) => <section key={turn.id} data-cache-turn={turn.id} className="border-b border-[#E5E7EB] py-3 last:border-0">
+      <TurnBody turn={turn} memoryId={memoryId} shown={shown} onImage={onImage} />
+    </section>)}</div>
+  </section>;
 }
 
 function BackgroundNote({ note, evidence, memoryId, highlighted, onHover, onImage }: { note: CommunityNote; evidence: RetrievalEvidence; memoryId: string | null } & NoteEvents) {
   const bg = evidence.background!;
   return <article id={`ev-${note.id}`} data-community-note={note.id} onMouseEnter={() => onHover(note.id)} onMouseLeave={() => onHover(null)} className={`rounded-xl ${highlighted ? 'ring-2 ring-[#71717A]/50' : ''}`}>
     <CommunityGraph key={note.entities.map((e) => e.id).join('|')} note={note} edges={bg.edges ?? []} crops={bg.crops ?? {}} memoryId={memoryId} onImage={onImage} />
-    {bg.edges?.some((edge) => edge.kind === "association") && <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 px-1 text-[10px] text-[#66717B]" aria-label="Community graph legend">
-      <span>● Entity</span><span>◇ Episode</span><span>□ Segment</span>
-      <span>Group → entity: associate with</span>
-    </div>}
+
   </article>;
 }
 
@@ -180,7 +98,9 @@ export function EvidencePanel({ evidence, memoryId, activeKind, onSelectKind, ho
   }
   return <div>
     {tabs}
-    <div className="mt-3 space-y-4">{body}</div>
+    <div className="mt-3 space-y-4">{body}
+      {activeKind === 'factual' && !!evidence?.interaction_cache?.turns.length && <InteractionCache cache={evidence.interaction_cache} memoryId={memoryId} onImage={setPreview} />}
+    </div>
     {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
   </div>;
 }

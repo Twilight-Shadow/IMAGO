@@ -4,7 +4,39 @@ import re
 from .util import estimate_tokens, stable_id
 from .speakers import speaker_name, dialogue_message
 
-QA_CONTEXT_VERSION = "retrieved-sources-only-v1"
+QA_CONTEXT_VERSION = "session-cache-v2"
+SESSION_CACHE_HEADER = "CURRENT SESSION INTERACTION CACHE (completed turns; original messages):"
+
+
+def session_pending(current, pending):
+    """Uncommitted context belongs to one chat, including batches still being committed."""
+    session = current.get("session_id")
+    if not session:
+        return []
+    rows = [turn for turn in pending if turn.get("session_id") == session]
+    if any(turn["ordinal"] >= current["ordinal"] for turn in rows):
+        raise ValueError("Session cache contains a current/future interaction")
+    return sorted(rows, key=lambda turn: (turn["ordinal"], turn["id"]))
+
+
+def interaction_cache(current, trace, pending):
+    """Separate short-term context; retrieved originals take precedence on overlap."""
+    retrieved = {s["turn_id"] for s in trace.get("background", [])
+                 + (trace.get("echo") or {}).get("background", [])}
+    rows = [turn for turn in session_pending(current, pending) if turn["id"] not in retrieved]
+    if not rows:
+        return None
+    return {"session_id": current["session_id"], "turns": [make_snippet(turn) for turn in rows],
+            "images": [image for turn in rows for image in turn["user_images"] + turn["assistant_images"]]}
+
+
+def session_cache_images(current, trace, pending):
+    """Keep cached originals even when retrieval already supplied their dialogue text."""
+    retrieved = {s["turn_id"]: s for s in trace.get("background", [])
+                 + (trace.get("echo") or {}).get("background", [])}
+    return [image for turn in session_pending(current, pending)
+            for image in (retrieved[turn["id"]].get("attachments", []) if turn["id"] in retrieved
+                          else turn["user_images"] + turn["assistant_images"])]
 
 
 def make_snippet(turn, settings=None, evidence=None, images=None):
@@ -56,8 +88,10 @@ def message_text(message, attachments):
 
 def planner_parts(current, pending, current_views):
     """Same interaction/message format as QA evidence. Cache images are text-only."""
-    parts = [{"type": "text", "text": "RECENT COMPLETED INTERACTIONS (short-term context):"}]
-    for turn in sorted(pending, key=lambda t: t["ordinal"]):
+    pending = session_pending(current, pending)
+    parts = ([{"type": "text", "text": "RECENT COMPLETED INTERACTIONS (short-term context):"}]
+             if pending else [])
+    for turn in pending:
         if turn["ordinal"] >= current["ordinal"]:
             raise ValueError("Planner history contains a current/future interaction")
         parts.append({"type": "text", "text": interaction_header(turn)})
@@ -82,10 +116,13 @@ def planner_parts(current, pending, current_views):
 
 def provenance_context(store, provenance, current, graph):
     """Add one complete predecessor/successor, stopping at session boundaries."""
+    foreign_cache = {t["id"] for t in store.pending()
+                     if t.get("session_id") != current.get("session_id")}
     turns = sorted((t for t in store.all("turn") if t["ordinal"] < current["ordinal"]),
                    key=lambda t: (t["ordinal"], t["id"]))
     positions = {t["id"]: i for i, t in enumerate(turns)}
-    expanded = {tid: list(reasons) for tid, reasons in provenance.items() if tid in positions}
+    expanded = {tid: list(reasons) for tid, reasons in provenance.items()
+                if tid in positions and tid not in foreign_cache}
     for tid in list(expanded):
         pos = positions[tid]
         for adjacent in (pos - 1, pos + 1):
@@ -93,6 +130,8 @@ def provenance_context(store, provenance, current, graph):
                 if turns[adjacent].get("session_id") != turns[pos].get("session_id"):
                     continue
                 neighbor = turns[adjacent]["id"]
+                if neighbor in foreign_cache:
+                    continue
                 reason = {"kind": "neighbor", "anchor_turn": tid,
                           "direction": "before" if adjacent < pos else "after"}
                 expanded.setdefault(neighbor, [])
@@ -109,7 +148,9 @@ def provenance_context(store, provenance, current, graph):
 
 def echo_context(store, turn_ids, current, graph):
     """ECHO's community turns as complete original interactions, with the original images sent in them."""
-    wanted = set(turn_ids)
+    foreign_cache = {t["id"] for t in store.pending()
+                     if t.get("session_id") != current.get("session_id")}
+    wanted = set(turn_ids) - foreign_cache
     turns = sorted((t for t in store.all("turn") if t["id"] in wanted and t["ordinal"] < current["ordinal"]),
                    key=lambda t: (t["ordinal"], t["id"]))
     views = {}
@@ -201,14 +242,12 @@ def render_extraction(turns, traces, store, settings):
 
 
 def qa_parts(current, trace, pending, current_images=None):
-    """Retrieved originals and current input, with no unconditional interaction-cache injection.
-
-    `pending` remains accepted for callers, but only retrieval can select a historical
-    interaction or image for the Reader. A retrieved pending turn keeps its source evidence.
-    """
+    """Retrieved originals, this session's uncommitted context, and the current input."""
     parts, placed = [], set()
     echo = trace.get("echo") or {}
-    selected = {a["id"]: a for a in trace.get("retrieved_images", []) + echo.get("images", [])}
+    cache = interaction_cache(current, trace, pending)
+    selected = {a["id"]: a for a in session_cache_images(current, trace, pending)
+                + trace.get("retrieved_images", []) + echo.get("images", [])}
     interactions = {s["turn_id"]: s for s in trace.get("background", [])}
     # ECHO turns keep their evidence type: a separate section, never repeating an interaction above.
     related = [s for s in echo.get("background", []) if s["turn_id"] not in interactions]
@@ -241,6 +280,9 @@ def qa_parts(current, trace, pending, current_images=None):
         dialogue(related)
     text(("\n" if related else "") + "RAW DIALOGUE (chronological; original messages):")
     dialogue(interactions.values())
+    if cache:
+        text(SESSION_CACHE_HEADER)
+        dialogue(cache["turns"])
     if set(selected) - placed:
         raise ValueError(f"Retrieved images lack provenance interactions: {sorted(set(selected) - placed)}")
     if trace.get("confirmed_corrections"):

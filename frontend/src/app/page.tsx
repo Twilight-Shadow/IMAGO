@@ -9,7 +9,7 @@ import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
 import { jobRunning, memoryAsset, memoryGet, memoryPost, type ChatSession, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
 import { createSession, fetchSessionHistory, fetchSessions, historyMessages, requestSessionTitle } from "@/lib/chat-sessions";
-import { buildNotes, type RetrievalEvidence } from "@/lib/evidence-notes";
+import { buildNotes, evidenceForSession, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
 import { useBaselines } from "@/lib/use-baseline";
@@ -342,7 +342,7 @@ export default function Home() {
   const baseline = baselines[method] ?? null;
   const available = mira || !!baseline;
   const chatPanel = mira
-    ? <ChatPanel pipeline={pipeline} evidence={inspectedMessage?.retrievalEvidence ?? evidence} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence}
+    ? <ChatPanel pipeline={pipeline} evidence={evidenceForSession(inspectedMessage?.retrievalEvidence ?? evidence, activeSessionId)} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence}
         answering={!inspectedMessage && (sending || (jobRunning(askJob) && askJob?.result?.answer == null))} />
     : baseline ? <BaselineChatPanel key={method} name={method} baseline={baseline} /> : null;
 

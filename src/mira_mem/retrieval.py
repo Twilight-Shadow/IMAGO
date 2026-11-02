@@ -6,7 +6,7 @@ import time
 from datetime import date
 import numpy as np
 from .prompts import PLANNER
-from .context import planner_parts, provenance_context, message_text, echo_context
+from .context import planner_parts, provenance_context, message_text, echo_context, session_pending
 from .matching import NativeMatcher
 from .ppr import FactTable, query_guided_ppr
 from .plan_repair import simplify_plan
@@ -263,6 +263,7 @@ class Retriever:
         Without matched query vertices ECHO cannot seed, and the fact branch is executed instead.
         """
         start = time.perf_counter()
+        pending = session_pending(current, pending)
         current_views = self.images.visible([a["id"] for a in current["user_images"]])
         pending_views = [v for p in pending for v in p.get("image_views", [])]
         planner_input = planner_parts(current, pending, current_views)

@@ -1,7 +1,9 @@
 """Incremental replay and online QA share the same visibility and commit protocol."""
 import copy
 import time
-from .context import QA_CONTEXT_VERSION, render_extraction, qa_context, qa_parts, factual_source_blocks, label_factual_parts
+from .context import (QA_CONTEXT_VERSION, render_extraction, qa_context, qa_parts,
+                      factual_source_blocks, label_factual_parts, session_pending, interaction_cache,
+                      session_cache_images)
 from .dataset import user_view, check_source_turn, check_replay_prefix
 from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
@@ -104,7 +106,7 @@ class MemorySystem:
                 self.images.ensure_query(attachment)
             else:
                 self.images.ensure(attachment)
-        pending = self.store.pending()
+        pending = session_pending(current, self.store.pending())
         echo = answering and self.settings.echo_enabled
         corrections = confirmed_corrections(self.store) if answering else []
         prepared_key = stable_id("prepared_snapshot_v2", user_view(current),
@@ -122,6 +124,13 @@ class MemorySystem:
             return existing
         trace = self.retriever.retrieve(current, pending, answering=answering)
         trace["qa_context_version"] = QA_CONTEXT_VERSION
+        trace["query_session_id"] = current.get("session_id")
+        cache = interaction_cache(current, trace, pending)
+        if cache:
+            trace["interaction_cache"] = cache
+        cached_images = session_cache_images(current, trace, pending)
+        if cached_images:
+            trace["session_cache_images"] = cached_images
         if corrections:
             trace["confirmed_corrections"] = select_corrections(corrections, trace)
         trace["qa_context"] = qa_context(current, trace, pending, trace["current_image_views"])

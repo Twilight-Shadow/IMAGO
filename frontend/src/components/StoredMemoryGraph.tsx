@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
+import { MMKG_STYLE } from "@/lib/graph-style";
 import type { ArchitectureView } from "@/lib/architecture";
 import { memoryAsset, type FactRecord, type MemorySnapshot, type RecordSelection } from "@/lib/memory-api";
 import { memoryScene, recordKey, type Bounds, type MemoryScene, type Point, type SceneEdge, type SceneNode, type ScenePlane } from "@/lib/memory-scene";
@@ -86,7 +87,7 @@ function focusTarget(scene: MemoryScene, prepared: Prepared | null, selection: R
     return points.length ? bounds(points) : null;
   }
   if (selection.kind === "image") {
-    const root = scene.nodes.find((node) => node.selection.kind === "image" && node.selection.id === selection.id);
+    const root = scene.nodes.find((node) => node.selection?.kind === "image" && node.selection?.id === selection.id);
     if (!root) return null;
     const points = [root, ...scene.edges.filter((edge) => edge.a.x === root.x && edge.a.y === root.y &&
       edge.key.startsWith("parent-" + selection.id)).flatMap((edge) => [edge.a, edge.b])];
@@ -114,7 +115,7 @@ function planeTitle(plane: ScenePlane, t: Transform, link: boolean) {
 
 /** Node and hyperedge names use the same opaque, screen-sized label, even when zoomed out. */
 function selectionLabel(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, scale: number, maxWidth: number, linesLimit = 2): Bounds {
-  const font = 16 / scale, line = 21 / scale, padX = 9 / scale, padY = 6 / scale;
+  const font = MMKG_STYLE.selectedLabelSize / scale, line = (MMKG_STYLE.selectedLabelSize + 6) / scale, padX = 9 / scale, padY = 6 / scale;
   const limit = Math.max(80, maxWidth - 18) / scale;
   ctx.font = `500 ${font}px system-ui`;
   const lines: string[] = [];
@@ -271,13 +272,13 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     const nodes = current.nodes.filter((n) => overlaps({ x: n.x, y: n.y, width: 0, height: 0 }, viewport, 75 / t.scale))
       .sort((a, b) => Number(recordKey(a.selection) === selectedKey) - Number(recordKey(b.selection) === selectedKey)), occupied = new Set<string>();
     for (const node of nodes) {
-      const key = recordKey(node.selection), active = key === selectedKey, highlight = related.has(key);
+      const key = recordKey(node.selection), active = !!node.selection && key === selectedKey, highlight = !!node.selection && related.has(key);
       ctx.globalAlpha = selected && !highlight ? .45 : 1;
       const imageUrl = node.visual && (view === "tkg" || view === "image") && t.scale >= VISUAL_ZOOM
         ? memoryAsset(props.current.snapshot.memory.id, node.visual.imageId, node.visual.cropId) : "";
       const image = imageUrl ? thumbnail(imageCache.current, imageFailed.current, imageUrl, () => scheduleRef.current()) : null;
       const imageDrawn = !!image?.complete && image.naturalWidth > 0;
-      const imagePixels = view === "image" ? (node.selection.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity;
+      const imagePixels = view === "image" ? (node.selection?.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity;
       const aspect = image ? image.naturalWidth / image.naturalHeight : 1;
       const longest = imagePixels / t.scale;
       const imageWidth = imageDrawn ? (aspect >= 1 ? longest : longest * aspect) : 0;
@@ -323,7 +324,7 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     const labelHits: LabelHit[] = [];
     for (const { node, y, active } of nodeLabels.sort((a, b) => Number(a.active) - Number(b.active))) {
       const box = selectionLabel(ctx, node.label, node.x, y, t.scale, Math.min(active ? 300 : 220, width - 32), active ? 2 : 1);
-      labelHits.push({ bounds: box, selection: node.selection, label: node.label });
+      labelHits.push({ bounds: box, selection: node.selection!, label: node.label });
     }
     for (const hull of labels) {
       const box = selectionLabel(ctx, hull.label, hull.x, hull.y, t.scale, Math.min(300, width - 32));
@@ -397,15 +398,16 @@ export function StoredMemoryGraph({ snapshot, view, selection, onSelect, onView 
     }
     for (const node of [...visible.current.nodes].reverse()) {
       const visualRadius = node.visual && (view === "tkg" || view === "image") && t.scale >= VISUAL_ZOOM
-        ? (view === "image" ? (node.selection.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity) / t.scale / 2 : 0;
-      if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3, visualRadius)) return node.inert ? { label: node.label } : { selection: node.selection, label: node.label };
+        ? (view === "image" ? (node.selection?.kind === "image" ? IMAGE_PIXELS.root : IMAGE_PIXELS.crop) : IMAGE_PIXELS.entity) / t.scale / 2 : 0;
+      if (Math.hypot(node.x - point.x, node.y - point.y) <= Math.max(12 / t.scale, (node.radius ?? 7) + 3, visualRadius)) return node.inert || !node.selection ? { label: node.label } : { selection: node.selection, label: node.label };
     }
     let best: Curve | null = null, closest = 7 / t.scale;
     for (const curve of visible.current.curves) {
-      if (!curve.edge.fact || !overlaps(curve.bounds, { ...point, width: 0, height: 0 }, closest)) continue;
+      if ((!curve.edge.fact && !curve.edge.label) || !overlaps(curve.bounds, { ...point, width: 0, height: 0 }, closest)) continue;
       for (let i = 1; i < curve.points.length; i++) { const d = distance(point, curve.points[i - 1], curve.points[i]); if (d < closest) { closest = d; best = curve; } }
     }
     if (best?.edge.fact) return { selection: { kind: "fact", id: best.edge.fact.id }, label: best.edge.fact.predicate, fact: best.edge.fact };
+    if (best?.edge.label) return { label: best.edge.label };
     const ctx = canvas.current?.getContext("2d"), paths = prepared.current?.paths;
     if (!ctx || !paths || props.current.scene.planes.length) return null;
     ctx.setTransform(1, 0, 0, 1, 0, 0);               // test against outlines in scene coordinates; draw() sets its own transform

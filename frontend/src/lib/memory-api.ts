@@ -26,7 +26,9 @@ export type CropRecord = { id: string; parent_id: string; labels: string[]; box:
 export type ImageRecord = { id: string; root_id: string; caption: string; turn_id: string; crops: CropRecord[]; manual_revision?: { revision: number } };
 export type MemorySnapshot = {
   memory: SavedMemory; revision: number;
-  graph: { entity: EntityRecord[]; episode: EpisodeRecord[]; fact: FactRecord[]; relation: { id: string; name: string }[]; image: ImageRecord[]; alignment: { id: string; entity_id: string; image_id: string; crop_id: string }[] };
+  graph: { entity: EntityRecord[]; episode: EpisodeRecord[]; fact: FactRecord[]; relation: { id: string; name: string }[]; image: ImageRecord[]; alignment: { id: string; entity_id: string; image_id: string; crop_id: string }[];
+    groups?: { kind: "episode" | "segment"; id: string; name: string }[];
+    associations?: { id: string; subject: string; object: string; relation: string }[] };
   turns: { id: string; date: string; session_id: string; summary: string }[];
 };
 export type RecordSelection = { kind: "entity" | "episode" | "fact" | "image" | "crop"; id: string; cropId?: string };
@@ -38,7 +40,7 @@ export type SessionHistory = {
   session: ChatSession;
   messages: {
     turn_id: string; id: string; role: "user" | "agent"; text: string; date: string;
-    images: { id: string; role: string }[];
+    images: { id: string; role: string; src?: string }[];
   }[];
 };
 export type SearchMode = "episodes" | "entities" | "facts" | "images";

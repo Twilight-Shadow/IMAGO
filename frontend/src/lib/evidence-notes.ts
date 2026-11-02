@@ -1,5 +1,5 @@
 /** Evidence of one answered question, as returned by the memory backend's QA job. */
-export type EvidenceImage = { id: string; role: string; stored: boolean; caption: string };
+export type EvidenceImage = { id: string; role: string; stored: boolean; caption: string; src?: string };
 export type EvidenceTurn = {
   id: string; date: string; session_id: string | null; ordinal: number;
   messages: { role: string; speaker: string; text: string }[];
@@ -19,6 +19,8 @@ export type RetrievalEvidence = {
     blocks?: { id: string; turn_ids: string[]; used: boolean }[];
     used_ids?: string[];
   };
+  /** Uncommitted completed turns from this chat only; separate from retrieved factual sources. */
+  interaction_cache?: { session_id: string; turns: EvidenceTurn[]; images: string[] };
   background: null | {
     status: "ok" | "no_seeds" | "empty_memory"; model?: string; seconds?: number;
     seeds?: { id: string; name: string; kind: string }[]; visual_seeds?: { id: string; name: string; kind: string }[];
@@ -71,4 +73,16 @@ export function buildNotes(evidence: RetrievalEvidence | null): EvidenceNotes {
 export function noteDate(timestamp: string) {
   const [year, month, day] = timestamp.slice(0, 10).split('-').map(Number);
   return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][month - 1]} ${day}, ${year}`;
+}
+
+/** Historical retrieval can span sessions; only the direct interaction cache is session-local. */
+export function evidenceForSession(evidence: RetrievalEvidence | null, sessionId: string | null): RetrievalEvidence | null {
+  if (!evidence?.interaction_cache) return evidence;
+  const { interaction_cache: cache, ...retrieved } = evidence;
+  const backendSession = sessionId === "default" ? "console_chat" : sessionId ? `console_chat:${sessionId}` : null;
+  if (!backendSession || cache.session_id !== backendSession) return retrieved;
+  const turns = cache.turns.filter((turn) => turn.session_id === backendSession);
+  if (!turns.length) return retrieved;
+  const imageIds = new Set(turns.flatMap((turn) => turn.images.map((image) => image.id)));
+  return { ...retrieved, interaction_cache: { ...cache, turns, images: cache.images.filter((id) => imageIds.has(id)) } };
 }

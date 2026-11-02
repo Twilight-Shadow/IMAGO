@@ -23,28 +23,34 @@ from .web_memory import Repository, dump, read_json, stamp
 from .sessions import backend_session_id
 
 
-def turn_view(snippet, graph):
+def turn_view(snippet, graph, cached_images=()):
     """An original interaction as shown in the console (captions are display metadata, not Reader input)."""
+    cached = {image["id"] for image in cached_images}
+    views = {image["id"]: image for image in snippet.get("images", [])}
     return {"id": snippet["turn_id"], "date": snippet["date"], "session_id": snippet.get("session_id"),
             "ordinal": snippet["ordinal"],
             "messages": [{"role": m["role"], "speaker": m.get("speaker") or m["role"].title(), "text": m["text"]}
                          for m in snippet["messages"]],
-            "images": [{"id": a["id"], "role": a["role"], "stored": a["id"] in graph["image"],
-                        "caption": graph["image"].get(a["id"], {}).get("caption", "")}
+            "images": [{"id": a["id"], "role": a["role"], "stored": a["id"] in graph["image"] or a["id"] in cached,
+                        "caption": graph["image"].get(a["id"], views.get(a["id"], {})).get("caption", "")}
                        for a in snippet.get("attachments", [])]}
 
 
-def evidence(trace, graph):
+def evidence(trace, graph, *, topology=None):
     """What each retrieval branch returned for one question, for the Evidence and Pipeline panels."""
     from .context import factual_source_blocks
     reasons = trace["expanded_provenance"]
-    relation = lambda f: graph["relation"].get(f.get("relation_id"), {}).get("name") or f.get("predicate") or ""
-    factual = {"turns": [{**turn_view(s, graph), "reasons": reasons.get(s["turn_id"], [])} for s in trace["background"]],
+    session_id = trace.get("query_session_id")
+    cached_factual_turns = {s["turn_id"] for s in trace["background"]
+                           if session_id and s.get("session_id") == session_id}
+    cached_factual_images = [image for image in trace.get("session_cache_images", [])
+                            if image.get("turn_id") in cached_factual_turns]
+    factual = {"turns": [{**turn_view(s, graph, cached_factual_images), "reasons": reasons.get(s["turn_id"], [])} for s in trace["background"]],
                "facts": [{"id": f["id"], "text": f["text"], "turn_ids": sorted({ev["source_turn_id"] for ev in f["evidence"]})}
                          for f in trace["facts"]],
                "images": [{"image_id": h["image_id"], "turn_id": h.get("origin_turn"), "score": round(h["score"], 4)}
                           for h in trace["visual_hits"]],
-               "retrieved_images": [a["id"] for a in trace["retrieved_images"]]}
+               "retrieved_images": list(dict.fromkeys(a["id"] for a in trace["retrieved_images"] + cached_factual_images))}
     used = set(trace.get("used_factual_ids", [])) & set(trace.get("presented_factual_ids", []))
     factual["blocks"] = [{**block, "used": block["id"] in used}
                          for block in factual_source_blocks(trace["background"])]
@@ -53,21 +59,29 @@ def evidence(trace, graph):
     if echo:
         background = {k: echo.get(k) for k in ("status", "model", "seconds", "seeds", "visual_seeds")}
         if echo["status"] == "ok":
+            from .community_evidence import community_edges
             members = {n["id"] for n in echo["community"] if n["kind"] == "entity"}
             background.update(
                 nodes=echo["community"], turns=len(echo["turns"]),
-                edges=[{"id": f["id"], "subject": f["subject_id"], "object": f["object_id"], "relation": relation(f),
-                        "text": f["text"], "observed": min((ev.get("observed_date") or "" for ev in f["evidence"]), default=""),
-                        "valid_time": f.get("valid_time")}
-                       for f in graph["fact"].values() if f["subject_id"] in members and f["object_id"] in members
-                       and f["subject_id"] != f["object_id"]] + echo.get("association_edges", []),
+                edges=community_edges(graph, echo["community"], topology=topology,
+                                      recorded_associations=echo.get("association_edges", [])),
                 crops={eid: [{"image_id": a["image_id"], "crop_id": a["crop_id"]} for a in links][:1]
                        for eid, links in group_alignments(graph, members).items()})
-    return {"requested_route": trace["requested_route"], "executed_route": trace["executed_route"],
+    result = {"requested_route": trace["requested_route"], "executed_route": trace["executed_route"],
             "need": trace["plan"].get("need"),
             "echo_called": trace["echo_called"], "factual": factual, "background": background,
             "timing": {"planner": trace["planner_seconds"], "retrieval": trace["local_seconds"],
                        "echo": (echo or {}).get("seconds"), "total": trace["seconds"]}}
+    cache = trace.get("interaction_cache") or {}
+    if session_id and cache.get("session_id") == session_id:
+        snippets = [s for s in cache.get("turns", []) if s.get("session_id") == session_id]
+        ids = {s["turn_id"] for s in snippets}
+        images = [image for image in cache.get("images", []) if image.get("turn_id") in ids]
+        if snippets:
+            result["interaction_cache"] = {"session_id": session_id,
+                "turns": [turn_view(s, graph, images) for s in snippets],
+                "images": [image["id"] for image in images]}
+    return result
 
 
 def group_alignments(graph, entities):
@@ -306,7 +320,15 @@ def ask(job, session, updater, identifier, progress):
     progress(phase="Routing the query and retrieving memory", stage="retrieval")
     graph = memory.retriever.graph()
     trace = memory.prepare(current, answering=True)
-    found = evidence(trace, graph)
+    topology = None
+    if (trace.get("echo") or {}).get("status") == "ok":
+        from .community_evidence import build_topology
+        if trace.get("revision") != store.revision:
+            raise ValueError("Background evidence and memory have different revisions")
+        # run() holds the writer lock through both evidence snapshots and answering.
+        # Rebuild display membership even for prepared traces predating that field.
+        topology = build_topology(graph, store.all("turn"), store.all("commit"))
+    found = evidence(trace, graph, topology=topology)
     progress(phase="Generating the answer", stage="answer", result={"evidence": found})
     started = time.perf_counter()
     preview, last_write = [], [0.0]
@@ -320,7 +342,7 @@ def ask(job, session, updater, identifier, progress):
 
     answer, trace = memory.answer(current, persist=True, conversational=True,
                                   evidence_reporting=True, on_delta=on_delta)   # reuses the prepared retrieval
-    found = evidence(trace, graph)
+    found = evidence(trace, graph, topology=topology)
     found["timing"]["reader"] = round(time.perf_counter() - started, 3)
     # The turn joined the open topic cache; a cache it closed is committed by the update thread.
     taken = updater.committing(identifier)
