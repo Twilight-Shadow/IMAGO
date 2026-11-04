@@ -5,6 +5,7 @@ export type MemoryJob = {
   phase: string; completed: number; total: number; error?: string; revision?: number;
   question?: string; date?: string; stage?: "retrieval" | "answer" | "update";
   session_id?: string;
+  turn_id?: string;
   answer_partial?: string;
   images?: { id: string; name: string }[];
   result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number };
@@ -38,9 +39,11 @@ export type ChatSession = {
 };
 export type SessionHistory = {
   session: ChatSession;
+  job?: MemoryJob | null;
   messages: {
     turn_id: string; id: string; role: "user" | "agent"; text: string; date: string;
     images: { id: string; role: string; src?: string }[];
+    evidence?: RetrievalEvidence | null; evidence_job_id?: string;
   }[];
 };
 export type SearchMode = "episodes" | "entities" | "facts" | "images";

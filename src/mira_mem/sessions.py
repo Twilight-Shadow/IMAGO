@@ -1,4 +1,5 @@
 """Per-memory chat sessions: metadata, stored QA history, and short LLM titles."""
+import copy
 import contextlib
 import datetime as dt
 import fcntl
@@ -119,6 +120,28 @@ def list_sessions(directory):
     return [_public(row) for row in sorted(rows, key=lambda row: row.get("updated_at", ""), reverse=True)]
 
 
+def session_listing(directory):
+    with _lock(directory):
+        data = _load(directory)
+        rows = sorted(data["sessions"], key=lambda row: row.get("updated_at", ""), reverse=True)
+        active = data.get("active_session_id")
+        if active not in {row.get("id") for row in rows}:
+            active = rows[0]["id"] if rows else None
+        return {"sessions": [_public(row) for row in rows], "active_session_id": active}
+
+
+def select_session(directory, session_id):
+    if not _valid_id(session_id):
+        raise ValueError("Invalid chat session")
+    with _lock(directory):
+        data = _load(directory)
+        if not any(row.get("id") == session_id for row in data["sessions"]):
+            raise ValueError("Unknown chat session")
+        data["active_session_id"] = session_id
+        _write(directory, data)
+    return {"active_session_id": session_id}
+
+
 def create_session(directory, title=None):
     now = _now()
     manual = isinstance(title, str) and bool(title.strip())
@@ -128,6 +151,7 @@ def create_session(directory, title=None):
     with _lock(directory):
         data = _load(directory)
         data["sessions"].append(row)
+        data["active_session_id"] = row["id"]
         _write(directory, data)
     return _public(row)
 
@@ -177,9 +201,116 @@ def _messages(directory, session_id):
     return messages
 
 
+def _session_evidence(value, session_id):
+    """Historical retrieval may span chats; direct interaction cache never may."""
+    if not isinstance(value, dict):
+        return None
+    result = copy.deepcopy(value)
+    cache = result.pop("interaction_cache", None)
+    wanted = backend_session_id(session_id)
+    if isinstance(cache, dict) and cache.get("session_id") == wanted:
+        turns = [turn for turn in (cache.get("turns") or [])
+                 if isinstance(turn, dict) and turn.get("session_id") == wanted]
+        image_ids = {image.get("id") for turn in turns for image in (turn.get("images") or [])
+                     if isinstance(image, dict)}
+        if turns:
+            result["interaction_cache"] = {**cache, "turns": turns,
+                                           "images": [iid for iid in (cache.get("images") or []) if iid in image_ids]}
+    return result
+
+
+def _public_job(job, session_id, memory_id):
+    if (not isinstance(job, dict) or job.get("action") != "ask"
+            or (job.get("session_id") or DEFAULT_ID) != session_id):
+        return None
+    keys = ("id", "action", "status", "phase", "stage", "completed", "total", "question", "date",
+            "started_at", "updated_at", "finished_at", "turn_id", "error", "answer_partial", "revision")
+    result = {key: copy.deepcopy(job[key]) for key in keys if key in job}
+    result.update(memory_id=memory_id, session_id=session_id)
+    result["images"] = [{key: image[key] for key in ("id", "name") if key in image}
+                        for image in job.get("images", []) if isinstance(image, dict) and image.get("id")]
+    value = job.get("result")
+    if isinstance(value, dict):
+        result["result"] = {key: copy.deepcopy(value[key]) for key in
+                            ("answer", "reader_output", "update", "answer_images") if key in value}
+        evidence = _session_evidence(value.get("evidence"), session_id)
+        if evidence is not None:
+            result["result"]["evidence"] = evidence
+    return result
+
+
+def save_job_snapshot(directory, job):
+    """Store the answer's original evidence before job.json is reused by another request."""
+    session_id = job.get("session_id") or DEFAULT_ID
+    if job.get("action") != "ask" or job.get("status") != "completed":
+        return
+    if not _valid_id(session_id) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", str(job.get("id", ""))):
+        raise ValueError("Invalid history snapshot identity")
+    if not isinstance(job.get("turn_id"), str) or not job["turn_id"]:
+        raise ValueError("A history snapshot needs its saved turn")
+    public = _public_job(job, session_id, Path(directory).name)
+    with _lock(directory):
+        folder = Path(directory) / "chat-jobs"
+        folder.mkdir(exist_ok=True)
+        target = folder / (job["id"] + ".json")
+        if target.exists():
+            existing = json.loads(target.read_text())
+            if existing.get("session_id") != session_id or existing.get("turn_id") != job["turn_id"]:
+                raise ValueError("History snapshot identity changed")
+            return  # Already completed: never rewrite the evidence snapshot.
+        temporary = target.with_suffix("." + uuid.uuid4().hex + ".tmp")
+        try:
+            temporary.write_text(json.dumps(public, ensure_ascii=False), encoding="utf-8")
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def history(directory, session_id):
     session = get_session(directory, session_id)
-    return {"session": session, "messages": _messages(directory, session_id)}
+    messages = _messages(directory, session_id)
+    turns = {message["turn_id"] for message in messages}
+    jobs = {}
+    paths = list((Path(directory) / "chat-jobs").glob("*.json"))
+    # Compatibility for the latest answer produced before snapshots were introduced.
+    paths.append(Path(directory) / "job.json")
+    for path in paths:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        job = _public_job(raw, session_id, Path(directory).name)
+        if not job or job.get("status") != "completed" or not isinstance(job.get("result", {}).get("answer"), str):
+            continue
+        tid = job.get("turn_id")
+        if not tid:
+            # Only an exact, unique exchange is safe to associate with an old job.
+            candidates = [message["turn_id"] for message in messages if message["role"] == "agent"
+                          and message["text"] == job["result"]["answer"]
+                          and any(user["turn_id"] == message["turn_id"] and user["role"] == "user"
+                                  and user["text"] == job.get("question") for user in messages)]
+            tid = candidates[0] if len(candidates) == 1 else None
+        if tid not in turns:
+            continue
+        job["turn_id"] = tid
+        jobs.setdefault(tid, job)  # Immutable snapshots take precedence over mutable job.json.
+    for message in messages:
+        job = jobs.get(message["turn_id"])
+        if not job:
+            continue
+        if message["role"] == "user":
+            message["date"] = job.get("started_at") or message["date"]
+            continue
+        value = job["result"]
+        message["evidence"] = value.get("evidence")
+        message["evidence_job_id"] = job["id"]
+        message["date"] = job.get("finished_at") or message["date"]
+        if value.get("answer_images"):
+            message["images"] = [{"id": image["id"], "role": "assistant"}
+                                 for image in value["answer_images"] if isinstance(image, dict) and image.get("id")]
+    latest = next((jobs[message["turn_id"]] for message in reversed(messages)
+                   if message["role"] == "agent" and message["turn_id"] in jobs), None)
+    return {"session": session, "messages": messages, "job": latest}
 
 
 def _first_exchange(directory, session_id):

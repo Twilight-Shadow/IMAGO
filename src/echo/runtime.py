@@ -1,4 +1,4 @@
-"""Trained ECHO on a live MIRA memory: background communities for the planner's context route.
+"""Trained ECHO on a live MIRA memory: query-guided background communities.
 
 Seeds are the data entities HSGM matched to the planner's query vertices (vertex_map), never all
 participants of matched episodes. The deployed configuration searches one community from the best
@@ -108,10 +108,11 @@ class EchoBackground:
             hyps = [list(dict.fromkeys(h + visual)) for h in (hyps or [seeds])]
         return seeds, hyps, visual
 
-    def search(self, store, graph, match, current):
+    def search(self, store, graph, match, current, *, background_query=None):
         start = time.perf_counter()
         cfg = self.config
-        result = {"model": self.version, "revision": store.revision}
+        result = {"model": self.version, "revision": store.revision,
+                  "query_source": "background_query" if background_query is not None else "original_query"}
         idx = self.index(store, graph)
         g = idx.g
         query_images = []
@@ -126,7 +127,8 @@ class EchoBackground:
         seeds, hyps, visual = self.seeds(idx, match, query_images)
         if not seeds:
             return {**result, "status": "no_seeds", "seconds": round(time.perf_counter() - start, 3)}
-        text = query_text(current["user"], [d.get("caption", "") for d in query_images])
+        question = current["user"] if background_query is None else background_query
+        text = query_text(question, [d.get("caption", "") for d in query_images])
         qvec = self.clip.text([text])[0]
         found, best, views = set(), {}, hypothesis_views(seeds, hyps, cfg["hyp_k"])
         for view in views:

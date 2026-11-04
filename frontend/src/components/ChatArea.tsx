@@ -6,7 +6,7 @@ import { MessageBubble } from "./MessageBubble";
 
 export function ChatArea({
   messages,
-  streamedText,
+  streamedText, streamedImages, streamActive,
   busy,
   onHoverEvidence, onInspectEvidence,
   onSend,
@@ -27,6 +27,8 @@ export function ChatArea({
   headerNote?: string;
   messages: ChatMessage[];
   streamedText: string;
+  streamedImages?: ChatImage[];
+  streamActive?: boolean;
   busy: boolean;
   onHoverEvidence: (id: string | null, message?: ChatMessage) => void;
   onInspectEvidence?: (message: ChatMessage, id: string) => void;
@@ -139,34 +141,34 @@ export function ChatArea({
   }
 
   return (
-    <div className="flex h-full min-w-0 flex-1 flex-col bg-paper">
+    <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-paper">
       {/* Top bar */}
-      <header className="flex items-center gap-3 border-b border-paper-line bg-paper-card/80 px-5 py-3 backdrop-blur">
+      <header className="flex min-w-0 flex-wrap items-center gap-2 border-b border-paper-line bg-paper-card/80 px-3 py-3 sm:gap-3 sm:px-5 backdrop-blur">
         <button
           type="button"
           onClick={onToggleSidebar}
-          className="rounded-md border border-paper-line px-2 py-1 text-[12px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] md:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
+          className="rounded-md border border-paper-line px-2 py-1 text-[12px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] shrink-0 xl:hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70"
           aria-label="Open memory panels"
         >
           Panels
         </button>
-        <div className="flex items-center gap-2.5">
+        <div className="flex min-w-0 items-center gap-2.5">
           <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F4F4F5] text-[13px] font-semibold text-[#3F3F46]">
             {agentName.slice(0, 1)}
           </span>
-          <div className="leading-tight">
+          <div className="min-w-0 break-words leading-tight">
             <div className="text-[14px] font-medium text-[#3F3F46]">{agentName}</div>
           </div>
         </div>
-        {headerNote && !updating && <span className="ml-auto rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]">{headerNote}</span>}
-        {updating && <span role="status" className="ml-auto flex items-center gap-1.5 rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
+        {headerNote && !updating && <span className="ml-auto max-w-full break-words rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]">{headerNote}</span>}
+        {updating && <span role="status" className="ml-auto flex max-w-full flex-wrap items-center gap-1.5 rounded-full bg-[#F4F4F5] px-2.5 py-0.5 font-mono text-[10px] text-[#71717A]"><span className="h-1.5 w-1.5 rounded-full bg-signal step-live-dot" aria-hidden />updating memory</span>}
       </header>
 
       {/* Message stream */}
       <div ref={scrollRef} onScroll={() => {
         const el = scrollRef.current;
         if (el) followLatest.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
-      }} className="min-h-0 flex-1 overflow-y-auto scroll-paper px-5 py-6 md:px-6">
+      }} className="min-h-0 flex-1 overflow-y-auto scroll-paper px-3 py-5 sm:px-5 lg:px-6">
         <div ref={contentRef} className="space-y-4">
         {messages.length === 0 ? (
           <div className="flex min-h-[180px] flex-col items-center justify-center gap-3 px-4 py-8 text-center">
@@ -189,7 +191,8 @@ export function ChatArea({
             {streamedText ? (
               <MessageBubble
                 key="streaming"
-                message={{ id: "streaming", role: "agent", text: "", time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), streaming: true }}
+                streamActive={streamActive}
+                message={{ id: "streaming", role: "agent", text: "", time: new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }), streaming: true, images: streamedImages }}
                 streamedText={streamedText}
                 onHoverEvidence={() => {}}
                 agentName={agentName}
@@ -212,7 +215,7 @@ export function ChatArea({
       </div>
 
       {/* Composer */}
-      <div className="border-t border-paper-line bg-paper-card/80 px-5 py-4 md:px-6">
+      <div className="border-t border-paper-line bg-paper-card/80 px-3 py-3 sm:px-5 sm:py-4 lg:px-6">
         {error && <p role="alert" className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800">{error}</p>}
         {uploadError && <p role="alert" className="mb-3 text-[12px] text-red-800">{uploadError}</p>}
         {!!images.length && <div aria-label="Attached images" className="mb-3 flex flex-wrap gap-3">{images.map((image) => <div key={image.id} className="relative w-24 rounded-lg border border-paper-line bg-white p-1.5">
@@ -221,15 +224,15 @@ export function ChatArea({
           <span className="mt-1 block truncate text-[9px] text-[#71717A]" title={image.name}>{image.name}</span>
           <button type="button" disabled={busy || uploading} aria-label={`Remove image ${image.name}`} onClick={() => removeImage(image)} className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#0D0D0D] text-[12px] text-white">×</button>
         </div>)}</div>}
-        <form onSubmit={submit} className="flex items-end gap-3">
+        <form onSubmit={submit} className="grid grid-cols-[auto_1fr_auto] items-end gap-2 sm:flex sm:flex-wrap">
           <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(Array.from(e.target.files ?? []))} className="hidden" />
-          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="flex h-11 shrink-0 items-center gap-2 rounded-xl border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-[#F4F4F5] focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
+          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="order-2 flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl py-2 sm:order-none border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-[#F4F4F5] focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
           </button>}
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
-          <div className="relative flex h-11 min-w-0 flex-1 items-center rounded-xl border border-paper-line bg-paper-card focus-within:ring-2 focus-within:ring-signal/60">
+          <div className="relative order-first col-span-3 flex h-12 min-w-0 flex-1 items-center sm:order-none sm:basis-[260px] rounded-xl border border-paper-line bg-paper-card focus-within:ring-2 focus-within:ring-signal/60">
             {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-4 right-16 z-0 flex items-center truncate text-[14px] text-[#A1A1AA]">{ghostSuggestion}</span>}
             {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute right-3 top-1/2 z-20 -translate-y-1/2 rounded border border-[#E4E4E7] bg-white px-1.5 py-0.5 font-mono text-[9px] text-[#A1A1AA]">Tab</span>}
             <input
@@ -249,14 +252,14 @@ export function ChatArea({
             type="button"
             onClick={() => { images.forEach(removeImage); setDraft(""); setUploadError(""); onClear(); }}
             disabled={busy || uploading || (!messages.length && !images.length && !draft)}
-            className="h-11 rounded-xl border border-paper-line bg-[#FFFFFF] px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40"
+            className="order-3 min-h-12 min-w-0 rounded-xl border border-paper-line bg-[#FFFFFF] px-3 py-2 sm:order-none sm:shrink-0 sm:px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40"
           >
             {clearLabel}
           </button>
           <button
             type="submit"
             disabled={busy || uploading || (!draft.trim() && !images.length)}
-            className="h-11 rounded-xl bg-[#0D0D0D] px-5 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+            className="order-4 min-h-12 rounded-xl bg-[#0D0D0D] px-4 py-2 sm:order-none sm:shrink-0 sm:px-5 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
           >
             Send
           </button>

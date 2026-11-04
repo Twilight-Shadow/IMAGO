@@ -5,15 +5,23 @@ export type EvidenceTurn = {
   messages: { role: string; speaker: string; text: string }[];
   images: EvidenceImage[]; reasons?: { kind: string; id?: string }[];
 };
-export type CommunityNode = { kind: "entity" | "episode" | "segment"; id: string; name: string; score: number };
+/** Optional explicit crop URL; otherwise resolve the stored memory image and crop IDs. */
+export type CommunityCrop = { image_id: string; crop_id: string; src?: string };
+export type CommunityNode = { kind: "entity" | "episode" | "segment"; id: string; name: string; score?: number };
 export type CommunityEdge = { directed?: boolean; kind?: "fact" | "association"; id: string; subject: string; object: string; relation: string; text: string; observed: string; valid_time: { start?: string | null; end?: string | null; date?: string } | null };
+export type QueryTransformationData = {
+  episodes: { id: string; text: string; entities: string[] }[];
+  background_query: string | null;
+};
 export type RetrievalEvidence = {
   requested_route: "fact" | "context" | "both"; executed_route: "fact" | "context" | "both"; echo_called: boolean;
-  /** The planner's judgement of what the answer needs from memory, which decides the route */
+  /** The information the planner identifies as useful for the current interaction. */
   need?: string;
+  /** Query episodes and background text produced for this retrieval. */
+  query_transformation?: QueryTransformationData;
   timing: { planner: number; retrieval: number; echo?: number | null; total: number; reader?: number };
   factual: {
-    turns: EvidenceTurn[]; facts: { id: string; text: string; turn_ids: string[] }[];
+    turns: EvidenceTurn[]; facts: { id: string; text: string; turn_ids: string[]; revised?: boolean }[];
     images: { image_id: string; turn_id: string | null; score: number }[]; retrieved_images: string[];
     /** IDs are assigned before generation and remain fixed when used cards move to the top. */
     blocks?: { id: string; turn_ids: string[]; used: boolean }[];
@@ -25,7 +33,7 @@ export type RetrievalEvidence = {
     status: "ok" | "no_seeds" | "empty_memory"; model?: string; seconds?: number;
     seeds?: { id: string; name: string; kind: string }[]; visual_seeds?: { id: string; name: string; kind: string }[];
     nodes?: CommunityNode[]; turns?: number;
-    edges?: CommunityEdge[]; crops?: Record<string, { image_id: string; crop_id: string }[]>;
+    edges?: CommunityEdge[]; crops?: Record<string, CommunityCrop[]>;
   };
 };
 

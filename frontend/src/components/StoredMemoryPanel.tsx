@@ -29,11 +29,11 @@ export function StoredMemoryPanel({ snapshot, onRefresh, dirty, onDirty, view, o
           </span>
           <h2 className="text-[13px] font-medium tracking-[-0.01em] text-[#3F3F46]">Current memory</h2>
         </div>
-        <div aria-label="Memory layers" className="flex min-w-[260px] max-w-[600px] flex-1 gap-1 rounded-lg bg-[#F4F4F5] p-1">{views.map((v) =>
-          <button type="button" key={v.id} disabled={dirty} aria-pressed={view === v.id} onClick={() => onView(v.id)} className={`flex-1 rounded-md px-2 py-2 text-[12px] transition-colors disabled:opacity-50 ${v.id === view ? "bg-white font-medium text-[#3F3F46] shadow-sm" : "text-[#71717A] hover:bg-[#E4E4E7]"}`}>{v.label}</button>
+        <div aria-label="Memory layers" className="grid w-full min-w-0 grid-cols-2 gap-1 sm:min-w-[420px] sm:max-w-[720px] sm:flex-1 sm:grid-cols-4 rounded-lg bg-[#F4F4F5] p-1">{views.map((v) =>
+          <button type="button" key={v.id} disabled={dirty} aria-pressed={view === v.id} onClick={() => onView(v.id)} className={`min-w-0 rounded-md px-2 py-2 text-[12px] transition-colors disabled:opacity-50 ${v.id === view ? "bg-white font-medium text-[#3F3F46] shadow-sm" : "text-[#71717A] hover:bg-[#E4E4E7]"}`}>{v.label}</button>
         )}</div>
       </header>
-      <div className="px-3 pb-3"><StoredMemoryGraph snapshot={snapshot} view={view} selection={selection} onSelect={choose} onView={dirty ? undefined : onView} /></div>
+      <div className="px-2 pb-3 sm:px-3"><StoredMemoryGraph snapshot={snapshot} view={view} selection={selection} onSelect={choose} onView={dirty ? undefined : onView} /></div>
     </section>
     {notice && <p role="status" className="rounded-lg bg-[#F4F4F5] px-3 py-2 text-[12px] text-[#52525B]">{notice}</p>}
     <section aria-label="Memory details" className="rounded-xl border border-paper-line bg-paper-card">

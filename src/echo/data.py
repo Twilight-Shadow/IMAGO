@@ -420,7 +420,7 @@ def plan_seeds(memory_dir, scenario, queries, out_dir, llm_config, clip_checkpoi
                 match = retriever.matcher.match(plan, emb, settings)
                 hyps = sorted(match["matches"], key=lambda m: -m["weight"])
                 row.update({"status": "ok", "planner_attempts": attempts,
-                            "plan": {k: plan.get(k) for k in ("query", "route", "vertices", "hyperedges")},
+                            "plan": {k: plan.get(k) for k in ("query", "background_query", "route", "vertices", "hyperedges")},
                             "hypotheses": [{"weight": m["weight"], "score": m["score"],
                                             "vertex_map": pairs(m["vertex_map"]),
                                             "episode_map": pairs(m["episode_map"])} for m in hyps],

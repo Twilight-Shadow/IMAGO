@@ -16,7 +16,7 @@ from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "named-speakers-always-visual-same-session-v6-hypergraph-repair"
+RETRIEVAL_VERSION = "both-raw-factual-background-query-v7"
 
 
 def validate_plan(raw, question, image_ids=()):
@@ -89,7 +89,7 @@ def validate_plan(raw, question, image_ids=()):
         if normalization:
             raw["incidence_normalization"] = normalization
     # An open-ended subquestion may have no known entity anchor. It cannot
-    # participate in incidence matching; keep its text in the full query but
+    # participate in incidence matching; keep its text in the background query but
     # omit the empty edge instead of inventing an entity or issuing a repair call.
     empty_edges = [e for e in edges if e.get("vertices") == []]
     if empty_edges and len(empty_edges) < len(edges):
@@ -104,16 +104,17 @@ def validate_plan(raw, question, image_ids=()):
         date.fromisoformat(window["end"])
         if window["end"] < window["start"] or window.get("basis") not in ("valid", "observed"):
             raise ValueError("Invalid temporal window")
-    route = raw.get("route", "fact")
-    if route not in ("fact", "context", "both"):
-        raise ValueError("Invalid route")
+    # Route is an execution policy, not a planner decision. Older plans remain readable.
+    background_query = raw.get("background_query", question)
+    if not isinstance(background_query, str) or not background_query.strip():
+        raise ValueError("background_query must be a nonempty string")
     visuals = raw.get("visual_queries") or []
     if not isinstance(visuals, list) or any(not isinstance(x, str) for x in visuals):
         raise ValueError("Invalid visual queries")
     items = raw.get("visual_items")
     if items is None:
         # Compatibility for saved plans; new prompts produce explicit per-item bindings.
-        items = ([{"id": "v1", "text_query": raw.get("query") or question,
+        items = ([{"id": "v1", "text_query": question,
                    "visual_queries": visuals, "query_image_ids": list(image_ids)}]
                  if visuals or image_ids else [])
     if not isinstance(items, list):
@@ -147,7 +148,8 @@ def validate_plan(raw, question, image_ids=()):
         cleaned.append({"id": item["id"], "text_query": text,
                         "visual_queries": list(dict.fromkeys(descriptions)),
                         "query_image_ids": list(dict.fromkeys(attached))})
-    return {**raw, "query": raw.get("query") or question, "route": route, "time_window": window,
+    return {**raw, "query": question, "background_query": background_query.strip(),
+            "route": "both", "time_window": window,
             "vertices": [{"id": v["id"], "text": v["text"]} for v in vertices],
             "visual_queries": visuals, "visual_items": cleaned,
             "discarded_query_image_bindings": discarded_bindings}
@@ -257,10 +259,11 @@ class Retriever:
             return plan, attempt + 1
 
     def retrieve(self, current, pending, answering=False):
-        """Fact branch (HSGM -> QGPP facts, visual recall) and/or ECHO background, by planner route.
+        """Always retrieve facts; also run ECHO when answering with a trained model.
 
-        ECHO runs only when answering with echo_enabled; construction always executes the fact branch.
-        Without matched query vertices ECHO cannot seed, and the fact branch is executed instead.
+        The planner supplies a shared query graph and a dedicated background query.
+        Factual PPR uses the original user text. An empty community never suppresses factual recall.
+        Construction continues to use factual evidence only.
         """
         start = time.perf_counter()
         pending = session_pending(current, pending)
@@ -273,52 +276,51 @@ class Retriever:
         plan, hypergraph_repair = simplify_plan(plan, graph["entity"], graph["episode"], self.emb)
         match = self.matcher.match(plan, self.emb, self.settings)
         echo = None
-        if answering and self.settings.echo_enabled and plan["route"] in ("context", "both"):
-            echo = self.echo.search(self.store, graph, match, current)
-        route = plan["route"] if echo and echo["status"] == "ok" else "fact"
+        if answering and self.settings.echo_enabled:
+            echo = self.echo.search(self.store, graph, match, current,
+                                    background_query=plan["background_query"])
+        route = "both" if echo and echo["status"] == "ok" else "fact"
         provenance = {}
         def cite(tid, reason):
             provenance.setdefault(tid, [])
             if reason not in provenance[tid]:
                 provenance[tid].append(reason)
-        facts, ppr = [], {"iterations": 0, "mass": 0.0}
-        visual_hits, visual_trace = [], {"items": [], "skipped": "context route: ECHO background only"}
-        selected_images = set()
-        if route != "context":
-            query_vec = self.emb.text([plan["query"]])[0]
-            if not match["terminals"] and graph["entity"]:
-                hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), 3)
-                candidates = {}
-                for row in hits:
-                    for key, score in row:
-                        candidates[key] = max(score, candidates.get(key, -1))
-                top = sorted(candidates, key=lambda k: (-candidates[k], k))[:3]
-                weights = np.exp((np.asarray([candidates[k] for k in top]) - max(candidates.values())) / .1)
-                weights /= weights.sum()
-                match["terminals"] = dict(zip(top, map(float, weights)))
-                match["source"] = "entity_similarity_fallback"
-            ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
-                                   self.settings, plan["time_window"], table=self.fact_table(graph))
-            facts = ppr["facts"]
-            for fact in facts:
-                for ev in fact["evidence"]:
-                    cite(ev["source_turn_id"], {"kind": "fact", "id": fact["id"]})
+        # Image-only queries have no textual relevance signal; preserve graph/visual recall.
+        query_vec = (self.emb.text([current["user"]])[0] if current["user"].strip()
+                     else np.zeros(self.emb.dim, dtype=np.float32))
+        if not match["terminals"] and graph["entity"]:
+            hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), 3)
+            candidates = {}
+            for row in hits:
+                for key, score in row:
+                    candidates[key] = max(score, candidates.get(key, -1))
+            top = sorted(candidates, key=lambda k: (-candidates[k], k))[:3]
+            weights = np.exp((np.asarray([candidates[k] for k in top]) - max(candidates.values())) / .1)
+            weights /= weights.sum()
+            match["terminals"] = dict(zip(top, map(float, weights)))
+            match["source"] = "entity_similarity_fallback"
+        ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
+                               self.settings, plan["time_window"], table=self.fact_table(graph))
+        facts = ppr["facts"]
+        for fact in facts:
+            for ev in fact["evidence"]:
+                cite(ev["source_turn_id"], {"kind": "fact", "id": fact["id"]})
 
-            visual_hits, visual_trace = retrieve_visual(self, plan, current, graph)
-            selected_images = {h["image_id"] for h in visual_hits}
-            fact_entities = {f[k] for f in facts for k in ("subject_id", "object_id")}
-            named = {eid for eid, e in graph["entity"].items()
-                     if any(re.search(r"(?<!\w)" + re.escape(normalize(n)) + r"(?!\w)", normalize(current["user"]))
-                            for n in [e["name"]] + e.get("aliases", []))}
-            # Graph-linked originals are added, never discarded by a context/image budget.
-            for link in graph["alignment"].values():
-                if link["entity_id"] in fact_entities | named:
-                    selected_images.add(link["image_id"])
-                    for did in link["evidence"]:
-                        ev = graph["decision"][did]["mention"]["evidence"]
-                        cite(ev["source_turn_id"], {"kind": "image_alignment", "id": link["id"]})
-            for iid in selected_images:
-                cite(graph["image"][iid]["turn_id"], {"kind": "image", "id": iid})
+        visual_hits, visual_trace = retrieve_visual(self, plan, current, graph)
+        selected_images = {h["image_id"] for h in visual_hits}
+        fact_entities = {f[k] for f in facts for k in ("subject_id", "object_id")}
+        named = {eid for eid, e in graph["entity"].items()
+                 if any(re.search(r"(?<!\w)" + re.escape(normalize(n)) + r"(?!\w)", normalize(current["user"]))
+                        for n in [e["name"]] + e.get("aliases", []))}
+        # Graph-linked originals are added, never discarded by a context/image budget.
+        for link in graph["alignment"].values():
+            if link["entity_id"] in fact_entities | named:
+                selected_images.add(link["image_id"])
+                for did in link["evidence"]:
+                    ev = graph["decision"][did]["mention"]["evidence"]
+                    cite(ev["source_turn_id"], {"kind": "image_alignment", "id": link["id"]})
+        for iid in selected_images:
+            cite(graph["image"][iid]["turn_id"], {"kind": "image", "id": iid})
         # Retrieve only evidence turns from facts/images. Episodes seed QGPP but
         # never inject their own generated descriptions or extra turns into QA.
         background, expanded_provenance = provenance_context(self.store, provenance, current, graph)
@@ -333,7 +335,8 @@ class Retriever:
         trace = {"id": current["id"], "query": current["user"], "plan": plan,
                  "hypergraph_repair": hypergraph_repair,
                  "speakers": dict(current.get("speakers", {})),
-                 "requested_route": plan["route"], "executed_route": route, "echo_called": route != "fact",
+                 "requested_route": "both", "executed_route": route, "echo_called": route != "fact",
+                 "echo_attempted": echo is not None, "factual_query": current["user"],
                  "revision": self.store.revision, "match": match,
                  "facts": [{k: v for k, v in f.items() if k != "vector"} for f in facts],
                  "ppr_iterations": ppr["iterations"], "ppr_mass": ppr["mass"],

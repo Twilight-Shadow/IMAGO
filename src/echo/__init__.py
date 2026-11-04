@@ -6,7 +6,7 @@ pronoun-like entities isolated, Long-CLIP features at ECHO's raw scale, seeds = 
 matched to the planner's query hypergraph (top hypotheses searched separately), plus the segment of the most
 similar memory photo for image questions.
 
-Inference: echo.runtime.EchoBackground (MIRA runs it for the planner routes context and both).
+Inference: echo.runtime.EchoBackground (MIRA runs it alongside factual retrieval for every answer).
 Training: python -m echo label | seeds | train.
 """
 DEFAULT_MODEL = "models/ECHO/memgallery-full20-v1"

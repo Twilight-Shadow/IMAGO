@@ -1,9 +1,9 @@
 /** Readable layout of one ECHO community: every entity with its full name, every relation labelled.
  *  A deterministic force layout (edges as springs, nodes repel) followed by label-overlap removal. */
 import type { CommunityEdge, CommunityNode } from "./evidence-notes";
-import { MMKG_STYLE } from "./graph-style";
+import { MMKG_STYLE, UI_FONT_SCALE } from "./graph-style";
 
-export const LABEL_FONT = MMKG_STYLE.labelSize, LABEL_LINE = 29, EDGE_FONT = 14, EDGE_LINE = 18;
+export const LABEL_FONT = MMKG_STYLE.labelSize, LABEL_LINE = 29 * UI_FONT_SCALE, EDGE_FONT = 14 * UI_FONT_SCALE, EDGE_LINE = 18 * UI_FONT_SCALE;
 const CHAR = 0.56;                 // average glyph width relative to the font size
 const DOT = 7, CROP_W = 30, CROP_H = 24, GAP = 4;
 

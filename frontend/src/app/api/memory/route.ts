@@ -77,7 +77,7 @@ export async function POST(request: NextRequest) {
       return response(await bridge({ op, path: await save(file, extension), name: form.get("name") || file.name, date: form.get("date") || null, group: form.get("group") || null }));
     }
     const body = await request.json();
-    if (!["revise", "replay", "ask", "demo-open", "insights-refresh", "todo-update", "knowledge-update", "session-create", "session-title"].includes(body.op)) return response({ ok: false, error: "Unsupported operation", status: 400 });
+    if (!["revise", "replay", "ask", "demo-open", "insights-refresh", "todo-update", "schedule-update", "knowledge-update", "session-create", "session-title", "session-select", "schedule-resolve"].includes(body.op)) return response({ ok: false, error: "Unsupported operation", status: 400 });
     return response(await bridge(body));
   } catch (error) { return response({ ok: false, error: error instanceof Error ? error.message : "Memory request failed", status: 500 }); }
   // Accepted chat images were moved into the memory; anything left in incoming is removed.

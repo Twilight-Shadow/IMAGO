@@ -20,7 +20,7 @@ import uuid
 from dataclasses import replace
 from pathlib import Path
 from .web_memory import Repository, dump, read_json, stamp
-from .sessions import backend_session_id
+from .sessions import backend_session_id, save_job_snapshot
 
 
 def turn_view(snippet, graph, cached_images=()):
@@ -36,6 +36,32 @@ def turn_view(snippet, graph, cached_images=()):
                        for a in snippet.get("attachments", [])]}
 
 
+
+def query_transformation(plan):
+    """Public query descriptions from the executed plan, never matched memory episodes."""
+    if not isinstance(plan, dict):
+        return None
+    vertices = plan.get("vertices")
+    labels = {vertex["id"]: vertex["text"] for vertex in vertices
+              if isinstance(vertex, dict) and isinstance(vertex.get("id"), str)
+              and isinstance(vertex.get("text"), str) and vertex["text"].strip()} if isinstance(vertices, list) else {}
+    episodes = []
+    edges = plan.get("hyperedges")
+    for edge in edges if isinstance(edges, list) else []:
+        if (not isinstance(edge, dict) or not isinstance(edge.get("id"), str) or not edge["id"]
+                or not isinstance(edge.get("text"), str) or not edge["text"].strip()):
+            continue
+        refs = edge.get("vertices")
+        entities = list(dict.fromkeys(labels[ref] for ref in refs if isinstance(ref, str) and ref in labels)) if isinstance(refs, list) else []
+        episodes.append({"id": edge["id"], "text": edge["text"], "entities": entities})
+    background_query = plan.get("background_query")
+    if not isinstance(background_query, str) or not background_query.strip():
+        background_query = None
+    if not episodes and background_query is None:
+        return None
+    return {"episodes": episodes, "background_query": background_query}
+
+
 def evidence(trace, graph, *, topology=None):
     """What each retrieval branch returned for one question, for the Evidence and Pipeline panels."""
     from .context import factual_source_blocks
@@ -46,7 +72,8 @@ def evidence(trace, graph, *, topology=None):
     cached_factual_images = [image for image in trace.get("session_cache_images", [])
                             if image.get("turn_id") in cached_factual_turns]
     factual = {"turns": [{**turn_view(s, graph, cached_factual_images), "reasons": reasons.get(s["turn_id"], [])} for s in trace["background"]],
-               "facts": [{"id": f["id"], "text": f["text"], "turn_ids": sorted({ev["source_turn_id"] for ev in f["evidence"]})}
+               "facts": [{"id": f["id"], "text": f["text"], "turn_ids": sorted({ev["source_turn_id"] for ev in f["evidence"]}),
+                          "revised": f["id"] in {c.get("fact_id") for c in trace.get("confirmed_corrections", [])}}
                          for f in trace["facts"]],
                "images": [{"image_id": h["image_id"], "turn_id": h.get("origin_turn"), "score": round(h["score"], 4)}
                           for h in trace["visual_hits"]],
@@ -72,6 +99,9 @@ def evidence(trace, graph, *, topology=None):
             "echo_called": trace["echo_called"], "factual": factual, "background": background,
             "timing": {"planner": trace["planner_seconds"], "retrieval": trace["local_seconds"],
                        "echo": (echo or {}).get("seconds"), "total": trace["seconds"]}}
+    transformed = query_transformation(trace.get("plan"))
+    if transformed is not None:
+        result["query_transformation"] = transformed
     cache = trace.get("interaction_cache") or {}
     if session_id and cache.get("session_id") == session_id:
         snippets = [s for s in cache.get("turns", []) if s.get("session_id") == session_id]
@@ -164,7 +194,7 @@ class Session:
         store.db.execute("PRAGMA busy_timeout=60000")   # the other thread may be committing
         settings = Settings(**store.meta("settings", {}))
         store.set_meta("settings", settings.to_dict())
-        # QA answers context/both routes with ECHO; replay and commits (construction) never run it.
+        # QA always uses factual retrieval plus ECHO; replay and commits (construction) never run ECHO.
         settings = replace(settings, echo_enabled=echo)
         self.scenario, self.settings = scenario, settings
         config = repo.root / "llm.json"
@@ -317,7 +347,7 @@ def ask(job, session, updater, identifier, progress):
                "user_images": [{"id": image["id"], "key": scenario + "::" + image["id"], "path": image["path"],
                                 "turn_id": tid, "role": "user"} for image in job.get("images", [])],
                "speakers": speakers or {"user": "User", "assistant": "Assistant"}}
-    progress(phase="Routing the query and retrieving memory", stage="retrieval")
+    progress(phase="Routing the query and retrieving memory", stage="retrieval", turn_id=tid)
     graph = memory.retriever.graph()
     trace = memory.prepare(current, answering=True)
     topology = None
@@ -338,7 +368,9 @@ def ask(job, session, updater, identifier, progress):
         now = time.perf_counter()
         if now - last_write[0] >= 0.1:
             last_write[0] = now
-            progress(answer_partial="".join(preview))
+            partial = "".join(preview)
+            progress(answer_partial=partial, result={"evidence": found,
+                     "answer_images": answer_images(partial, trace, current)})
 
     answer, trace = memory.answer(current, persist=True, conversational=True,
                                   evidence_reporting=True, on_delta=on_delta)   # reuses the prepared retrieval
@@ -396,6 +428,8 @@ def run(repo, job, models, sessions, updater, locks):
                 ask(job, sessions[identifier], updater, identifier, progress)
             repo.update_info(identifier, status="ready")
             progress(status="completed", phase="Complete", finished_at=stamp())
+            if job["action"] == "ask" and job.get("turn_id"):
+                save_job_snapshot(directory, job)
     except Exception as error:
         # Gateway errors redact credentials; never return prompts or worker logs.
         progress(status="failed", phase="Job failed", error=str(error)[:1000], finished_at=stamp())

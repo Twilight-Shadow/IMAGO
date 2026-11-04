@@ -100,10 +100,10 @@ export function GraphViewport({ children, width, height, expanded = false, reset
       }}>
       <div data-graph-transform style={{ position: "absolute", width, height, transformOrigin: "0 0", transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})` }}>{typeof children === "function" ? children(transform.scale) : children}</div>
     </div>
-    <div className="absolute bottom-3 left-3 flex items-center gap-1 rounded-lg border border-[#D4D6D8] bg-[#F4F4F5]/95 p-1 shadow-lg">
-      <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">−</button>
-      <span className="w-10 text-center font-mono text-[10px] text-[#595D64]">{Math.round(transform.scale * 100)}%</span>
-      <button type="button" aria-label="Zoom in" onClick={() => centerZoom(1.25)} className="h-7 w-7 rounded text-[#162A47] hover:bg-[#E0E1E3]">+</button>
+    <div className="absolute bottom-3 left-3 flex max-w-[calc(100%_-_24px)] flex-wrap items-center gap-1 rounded-lg border border-[#D4D6D8] bg-[#F4F4F5]/95 p-1 shadow-lg">
+      <button type="button" aria-label="Zoom out" onClick={() => centerZoom(1 / 1.25)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded leading-none text-[#162A47] hover:bg-[#E0E1E3]"><svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" className="h-4 w-4"><path d="M3 8h10" /></svg></button>
+      <span className="inline-flex h-8 min-w-[3.5rem] shrink-0 items-center justify-center px-1 text-center font-mono text-[10px] leading-none tabular-nums text-[#595D64]">{Math.round(transform.scale * 100)}%</span>
+      <button type="button" aria-label="Zoom in" onClick={() => centerZoom(1.25)} className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded leading-none text-[#162A47] hover:bg-[#E0E1E3]"><svg aria-hidden="true" focusable="false" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" className="h-4 w-4"><path d="M3 8h10M8 3v10" /></svg></button>
       <button type="button" onClick={() => setTransform(home())} className="ml-1 border-l border-[#D4D6D8] px-2 text-[10px] text-[#4F5359]">Reset view</button>
       {focus && <button type="button" onClick={locate} className="border-l border-[#D4D6D8] px-2 text-[10px] text-[#0E3361]">Locate selection</button>}
     </div>

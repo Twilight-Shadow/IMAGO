@@ -27,7 +27,7 @@ class Settings:
     ppr_beta: float = 0.10
     # Retrieval-time switch: provenance edges in the fact PPR graph.
     ppr_prov_weight: float = 0.5
-    # Answer planner routes context/both with ECHO background. Construction never runs ECHO, so this
+    # Answers use factual retrieval plus ECHO background. Construction never runs ECHO, so this
     # retrieval-time switch is not part of a memory's construction settings.
     echo_enabled: bool = False
     enable_thinking: bool = False

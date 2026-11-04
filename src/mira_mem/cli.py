@@ -28,7 +28,7 @@ def main():
     parser.add_argument("--settings", type=Path)
     parser.add_argument("--llm-config", type=Path, help="Pinned API configuration; defaults to ROOT/llm.json")
     parser.add_argument("--no-echo", action="store_true",
-                        help="Answer planner routes context/both from the fact branch only (ECHO is on by default; "
+                        help="Use factual retrieval only (ECHO background is on by default; "
                              "construction never uses it)")
     parser.add_argument("--echo-model", type=Path, help="ECHO checkpoint directory; defaults to ROOT/" + ECHO_MODEL)
     args = parser.parse_args()

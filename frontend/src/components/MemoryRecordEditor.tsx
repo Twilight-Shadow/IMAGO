@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { memoryAsset, memoryGet, memoryPost, type MemorySnapshot, type RecordSelection } from "@/lib/memory-api";
 
-const input = "mt-1 w-full rounded-md border border-[#D3D5D8] bg-[#F2F2F3] px-2.5 py-2 text-[12px] text-[#101F38] outline-none focus:border-[#92B9EE] disabled:opacity-50";
+const input = "mt-1 min-w-0 w-full rounded-md border border-[#D3D5D8] bg-[#F2F2F3] px-2.5 py-2 text-[12px] text-[#101F38] outline-none focus:border-[#92B9EE] disabled:opacity-50";
 const lines = (text: string) => text.split("\n").map((v) => v.trim()).filter(Boolean);
 
 type PickerOption = { value: string; label: string; hint?: string };
@@ -144,7 +144,7 @@ export function MemoryRecordEditor({ snapshot, selection, disabled, onSaved, onD
       {fact && <>{endpoint("Subject", "subject_id")}{textField("Relation name", "predicate")}{endpoint("Object", "object_id")}
         <div className="space-y-3 rounded-lg border border-[#D7D9DB] p-3">
           {draft.observed.map((date, index) => <label key={index} className="block text-[10px] text-[#565B61]">t_obs · Observed at{draft.observed.length > 1 ? ` · ${fact.evidence[index].source_turn_id}` : ""}<input aria-label={`t_obs · Observed at${draft.observed.length > 1 ? ` · ${index + 1}` : ""}`} value={date} onChange={(e) => setDraft({ ...draft, observed: draft.observed.map((old, i) => i === index ? e.target.value : old) })} placeholder="YYYY-MM-DD" maxLength={10} className={`${input} font-mono`} /></label>)}
-          <div className="grid grid-cols-2 gap-2">{timeField("t_start · Valid from", "start")}{timeField("t_end · Valid until", "end")}</div>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">{timeField("t_start · Valid from", "start")}{timeField("t_end · Valid until", "end")}</div>
           <p className="text-[9px] leading-relaxed text-[#6C727A]">Year, month or day precision. Leave an endpoint empty for an open interval.</p>
         </div></>}
       {image && <>

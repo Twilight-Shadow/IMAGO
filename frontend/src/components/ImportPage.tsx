@@ -4,36 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { jobRunning, memoryGet, memoryPost, type SavedMemory } from "@/lib/memory-api";
 import { baselineGet, type BaselineMemory } from "@/lib/baseline";
 import type { BaselineState } from "@/lib/use-baseline";
+import { createImportTimeline, importProgress, IMPORT_STAGES, type ImportStageTiming } from "@/lib/import-progress";
 
 const ARCHIVE_NAME = "Baking_Dessert_Daily_Life_Skill.zip";
-const STAGES = ["Resolve format", "Replay history", "Train community model", "Preparing for chat"];
-type StageTiming = { start: number; end: number; stops: number[] };
-
-function createTimeline(): StageTiming[] {
-  let start = 0;
-  return STAGES.map(() => {
-    const duration = 2000 + Math.random() * 1000;
-    const weights = Array.from({ length: 5 }, () => 0.35 + Math.random() * 1.3);
-    const total = weights.reduce((sum, weight) => sum + weight, 0);
-    const stops = [0];
-    for (const weight of weights) stops.push(stops[stops.length - 1] + weight / total);
-    const stage = { start, end: start + duration, stops };
-    start = stage.end;
-    return stage;
-  });
-}
-
-function progressAt(elapsed: number, timeline: StageTiming[]) {
-  if (!timeline.length) return { phase: 0, percent: 0 };
-  const index = timeline.findIndex((stage) => elapsed < stage.end);
-  // The final stage is driven by real copy/service readiness, never by the animation.
-  if (index < 0 || index === STAGES.length - 1) return { phase: STAGES.length - 1, percent: 75 };
-  const stage = timeline[index];
-  const position = Math.max(0, (elapsed - stage.start) / (stage.end - stage.start)) * 5;
-  const step = Math.min(4, Math.floor(position));
-  const fraction = stage.stops[step] + (stage.stops[step + 1] - stage.stops[step]) * (position - step);
-  return { phase: index, percent: index * 25 + fraction * 25 };
-}
 type DemoMemory = { mira: SavedMemory; baselines: Record<string, BaselineMemory> };
 
 export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
@@ -47,56 +20,46 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const [elapsed, setElapsed] = useState(0);
-  const timeline = useRef<StageTiming[]>([]);
-  const [ready, setReady] = useState(false);
-  const [copyDone, setCopyDone] = useState(false);
-  const [servicesReady, setServicesReady] = useState(0);
+  const timeline = useRef<ImportStageTiming[]>([]);
+  const [preparationComplete, setPreparationComplete] = useState(false);
   const [error, setError] = useState("");
   const run = useRef(0);
-  const timer = useRef<ReturnType<typeof setInterval> | null>(null);
+  const frame = useRef<number | null>(null);
   const finishTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDelay = useRef<(() => void) | null>(null);
   useEffect(() => () => {
     ++run.current;
-    if (timer.current) clearInterval(timer.current);
+    if (frame.current !== null) cancelAnimationFrame(frame.current);
     if (finishTimer.current) clearTimeout(finishTimer.current);
     cancelDelay.current?.();
   }, []);
   const methods = Object.entries(baselines);
   const locked = busy || !!opening || jobRunning(miraMemory?.job)
     || methods.some(([, baseline]) => baseline.busy || baseline.updating || !!baseline.opening);
-  const serviceTotal = methods.length + 1;
-  const { phase, percent } = progressAt(elapsed, timeline.current);
-  const animationDone = timeline.current.length > 0 && elapsed >= timeline.current[timeline.current.length - 1].end;
-  const finalStageStart = timeline.current[STAGES.length - 1]?.start ?? 0;
-  const inFinalStage = timeline.current.length > 0 && elapsed >= finalStageStart;
-  const waitSeconds = Math.max(0, elapsed - finalStageStart) / 1000;
-  // A single bar that keeps moving while real preparation finishes, approaching 99 without claiming ready.
-  const waitingProgress = inFinalStage ? 75 + 24 * (1 - Math.exp(-waitSeconds / 7)) : 0;
-  const progress = ready ? 100 : Math.min(99, Math.max(percent, waitingProgress));
-  const waitingForCopy = busy && !copyDone && (phase === STAGES.length - 1 || animationDone);
-  const waitingForServices = busy && copyDone && (animationDone || servicesReady > 0);
-  const statusText = ready ? "Ready"
-    : waitingForCopy ? "Preparing memory copies…"
-    : waitingForServices ? (servicesReady < serviceTotal ? `Preparing chat services · ${servicesReady}/${serviceTotal}` : "Finishing up…")
-    : STAGES[phase];
+  const { phase, percent: progress, visualPercent, completedStages, ready, statusText } = importProgress(elapsed, timeline.current, preparationComplete);
 
   function choose(next: File | null) {
     if (!next || inFlight.current) return;
-    setError(""); setReady(false); setCopyDone(false); setServicesReady(0); setElapsed(0); setFile(next);
+    setError(""); setPreparationComplete(false); setElapsed(0); setFile(next);
   }
 
   async function importFile() {
     if (!file || locked || inFlight.current) return;
     inFlight.current = true;
     const version = ++run.current;
-    setBusy(true); setError(""); setReady(false); setCopyDone(false); setServicesReady(0); setElapsed(0);
+    setBusy(true); setError(""); setPreparationComplete(false); setElapsed(0);
     try {
       if (version !== run.current) return;
-      timeline.current = createTimeline();
+      timeline.current = createImportTimeline();
       const duration = timeline.current[timeline.current.length - 1].end;
       const started = performance.now();
-      timer.current = setInterval(() => { if (version === run.current) setElapsed(performance.now() - started); }, 80);
+      const tick = (now: number) => {
+        if (version !== run.current) return;
+        const nextElapsed = Math.max(0, now - started);
+        setElapsed(nextElapsed);
+        frame.current = nextElapsed < duration ? requestAnimationFrame(tick) : null;
+      };
+      frame.current = requestAnimationFrame(tick);
       const animation = new Promise<void>((resolve) => {
         cancelDelay.current = resolve;
         finishTimer.current = setTimeout(resolve, duration);
@@ -108,7 +71,6 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
         if (!demo.mira || !demo.baselines || methods.some(([, baseline]) => !demo.baselines[baseline.method])) {
           throw new Error("The current memory is not ready for every method. Please try again.");
         }
-        if (version === run.current) setCopyDone(true);
         // Start worker preparation and page-data loading together; neither waits
         // for the other or for a later animation stage.
         const waitForService = async (read: () => Promise<{ status: string; error?: string }>) => {
@@ -116,7 +78,6 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
           while (version === run.current) {
             const service = await read();
             if (service.status === "ready") {
-              if (version === run.current) setServicesReady((count) => count + 1);
               return;
             }
             if (service.status === "failed") throw new Error("The chat service could not start. Please retry.");
@@ -132,14 +93,16 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
         ]);
         const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
         if (failure) throw failure.reason;
+        if (version === run.current) setPreparationComplete(true);
       };
       await Promise.all([openMemory(), animation]);
-      if (version === run.current) { setReady(true); setElapsed(duration); }
+      if (version === run.current) setElapsed(Math.max(duration, performance.now() - started));
     } catch (e) {
       if (version === run.current) setError(e instanceof Error ? e.message : "The current memory could not be opened. Please try again.");
     } finally {
       if (version === run.current) {
-        if (timer.current) clearInterval(timer.current);
+        if (frame.current !== null) cancelAnimationFrame(frame.current);
+        frame.current = null;
         if (finishTimer.current) clearTimeout(finishTimer.current);
         cancelDelay.current?.(); cancelDelay.current = null;
         inFlight.current = false; setBusy(false); ++run.current;
@@ -175,13 +138,13 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
       {(busy || ready) && <div className="border-t border-paper-line bg-[#F4F4F5] px-6 py-5" aria-label="Demo extraction progress">
         <div className="mb-3 flex items-center justify-between text-[12px]">
           <span role="status" aria-live="polite" className="font-medium text-[#3F3F46]">{statusText}</span>
-          <span className="font-mono text-[10px] text-[#A1A1AA]">{Math.round(progress)}%</span>
+          <span className="font-mono text-[10px] text-[#A1A1AA]">{progress}%</span>
         </div>
-        <div role="progressbar" aria-label="Demo extraction progress" aria-busy={busy} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)} aria-valuetext={statusText} className="h-1.5 overflow-hidden rounded-full bg-[#E4E4E7]">
-          <div className="h-full rounded-full bg-[#52525B] transition-[width] duration-200 ease-linear motion-reduce:transition-none" style={{ width: `${progress}%` }} />
+        <div role="progressbar" aria-label="Demo extraction progress" aria-busy={busy} aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress} aria-valuetext={statusText} className="h-1.5 overflow-hidden rounded-full bg-[#E4E4E7]">
+          <div className="h-full w-full origin-left rounded-full bg-[#52525B] will-change-transform" style={{ transform: `scaleX(${visualPercent / 100})` }} />
         </div>
-        <ol className="mt-5 grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">{STAGES.map((stage, index) => <li key={stage} className={`flex flex-col items-center gap-2 text-center text-[11px] ${ready || index <= phase ? "text-[#3F3F46]" : "text-[#A1A1AA]"}`}>
-          <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] ${ready || index < phase ? "bg-[#E5ECE3] text-[#586B51]" : index === phase ? "bg-[#F4F4F5] text-[#52525B]" : "border border-[#E4E4E7]"}`}>{ready || index < phase ? "✓" : index + 1}</span><span className="max-w-[128px] leading-4">{stage}</span>
+        <ol className="mt-5 grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4">{IMPORT_STAGES.map((stage, index) => <li key={stage} className={`flex flex-col items-center gap-2 text-center text-[11px] ${ready || index <= phase ? "text-[#3F3F46]" : "text-[#A1A1AA]"}`}>
+          <span className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[10px] ${index < completedStages ? "bg-[#E5ECE3] text-[#586B51]" : index === phase ? "bg-[#F4F4F5] text-[#52525B]" : "border border-[#E4E4E7]"}`}>{index < completedStages ? "✓" : index + 1}</span><span className="max-w-[128px] leading-4">{stage}</span>
         </li>)}</ol>
       </div>}
     </section>

@@ -2,6 +2,7 @@
 
 import { Fragment, useState } from "react";
 import { ChatMessage, type ChatImage } from "@/lib/mock";
+import { chatTime } from "@/lib/chat-time";
 import { ImageLightbox, type PreviewImage } from "./ImageLightbox";
 
 type ImageLinks = {
@@ -15,8 +16,8 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** Blue inline "Image #N" mentions for the remembered images a reply cites, numbered in order of appearance. */
-function imageLinks(text: string, images: ChatImage[]): ImageLinks | null {
+/** Resolve only attached images; explicit Image #N references use attachment order. */
+function imageLinks(text: string, images: ChatImage[], includeIds: boolean, streaming: boolean): ImageLinks | null {
   if (!images.length) return null;
   const tails = new Map<string, number>();
   for (const image of images) {
@@ -25,40 +26,73 @@ function imageLinks(text: string, images: ChatImage[]): ImageLinks | null {
   }
   const byForm = new Map<string, ChatImage>();
   for (const image of images) {
+    if (!includeIds) continue;
     byForm.set(image.id.toLowerCase(), image);
     const tail = image.id.includes(":") ? image.id.slice(image.id.lastIndexOf(":") + 1) : null;
-    // The Reader may drop a session prefix when only one shown image has that suffix.
     if (tail && tails.get(tail.toLowerCase()) === 1) byForm.set(tail.toLowerCase(), image);
   }
-  if (!byForm.size) return null;
-  const pattern = new RegExp(
-    `(?<![\\w:])(${[...byForm.keys()].sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")})(?!\\w)`,
-    "gi",
-  );
+  const numberedForms = images.map((image, index) => {
+    byForm.set(`image#${index + 1}`, image);
+    return `image\\s*#\\s*${index + 1}`;
+  });
+  const idForms = [...byForm.keys()].filter((key) => !/^image#\d+$/.test(key)).sort((a, b) => b.length - a.length).map(escapeRegExp);
+  // While streaming, wait for a delimiter so Image #1 cannot briefly stand in for Image #12.
+  const boundary = streaming ? "(?=\\W)" : "(?!\\w)";
+  const pattern = new RegExp(`(?<![\\w:])(${[...idForms, ...numberedForms].join("|")})${boundary}`, "gi");
   const numbers = new Map<string, number>();
+  // Keep explicitly numbered references stable even if raw IDs also occur in the answer.
+  for (const match of text.matchAll(/\bimage\s*#\s*(\d+)\b/gi)) {
+    if (streaming && (match.index ?? 0) + match[0].length === text.length) continue;
+    const number = Number(match[1]), image = images[number - 1];
+    if (image) numbers.set(image.id, number);
+  }
   const matched = new Set<string>();
   let next = 1;
+  const assign = (image: ChatImage) => {
+    if (numbers.has(image.id)) return;
+    while ([...numbers.values()].includes(next)) ++next;
+    numbers.set(image.id, next++);
+  };
   for (const match of text.matchAll(pattern)) {
-    const image = byForm.get(match[1].toLowerCase());
+    const image = byForm.get(referenceForm(match[1]));
     if (!image) continue;
-    matched.add(image.id);
-    if (!numbers.has(image.id)) numbers.set(image.id, next++);
+    matched.add(image.id); assign(image);
   }
-  for (const image of images) if (!numbers.has(image.id)) numbers.set(image.id, next++);
+  for (const image of images) assign(image);
   return { pattern, byForm, numbers, matched };
 }
 
+function referenceForm(value: string) {
+  return value.toLowerCase().replace(/^image\s*#\s*/, "image#");
+}
+
 function ImageMention({ image, number, onOpen }: { image: ChatImage; number: number; onOpen: (image: PreviewImage) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => onOpen({ src: image.src, caption: `Image #${number}` })}
-      aria-label={`View Image #${number}`}
-      className="rounded px-0.5 font-medium text-[#2563EB] underline-offset-2 hover:bg-blue-50 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/60"
-    >
-      Image #{number}
+  return <button type="button" onClick={() => onOpen({ src: image.src, caption: `Image #${number}` })}
+    aria-label={`View Image #${number}`}
+    className="rounded px-0.5 font-medium text-[#52525B] underline decoration-[#C4C4C8] underline-offset-2 hover:bg-[#F4F4F5] hover:text-[#27272A] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A1A1AA]">
+    Image #{number}
+  </button>;
+}
+
+/** A crop-free preview beside its cited passage; the same button opens the full image. */
+function InlineImagePreview({ image, number, onOpen }: { image: ChatImage; number: number; onOpen: (image: PreviewImage) => void }) {
+  const [failed, setFailed] = useState(false);
+  const [previewWidth, setPreviewWidth] = useState(160);
+  if (failed) return null;
+  return <figure data-answer-image={image.id} className="m-0 w-fit min-w-0 max-w-full">
+    <button type="button" aria-label={`Enlarge Image #${number}`} onClick={() => onOpen({ src: image.src, caption: `Image #${number}` })}
+      style={{ width: previewWidth + 10 }}
+      className="block max-w-full overflow-hidden rounded-lg border border-[#E4E4E7] bg-white p-1 text-left transition-colors hover:border-[#A1A1AA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#A1A1AA]">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src={image.src} alt={`Image #${number}`} loading="lazy" onError={() => setFailed(true)}
+        onLoad={(event) => {
+          const { naturalWidth, naturalHeight } = event.currentTarget;
+          if (naturalWidth && naturalHeight) setPreviewWidth(Math.min(160, naturalWidth, 148 * naturalWidth / naturalHeight));
+        }}
+        className="block h-auto max-h-[148px] w-full rounded-md object-contain" />
+      <span className="block px-1 pb-0.5 pt-1 text-[10px] leading-4 text-[#71717A]">Image #{number}</span>
     </button>
-  );
+  </figure>;
 }
 
 function renderInline(text: string, links: ImageLinks | null, onOpen: (image: PreviewImage) => void): React.ReactNode {
@@ -66,7 +100,7 @@ function renderInline(text: string, links: ImageLinks | null, onOpen: (image: Pr
   const parts: React.ReactNode[] = [];
   let last = 0;
   for (const match of text.matchAll(links.pattern)) {
-    const image = links.byForm.get(match[1].toLowerCase());
+    const image = links.byForm.get(referenceForm(match[1]));
     const number = image ? links.numbers.get(image.id) : undefined;
     if (!image || !number || match.index == null) continue;
     if (match.index > last) parts.push(text.slice(last, match.index));
@@ -87,11 +121,25 @@ function inline(text: string, links: ImageLinks | null, onOpen: (image: PreviewI
 
 function Rich({ text, links, onOpen }: { text: string; links: ImageLinks | null; onOpen: (image: PreviewImage) => void }) {
   const blocks: React.ReactNode[] = [];
+  const previewed = new Set<string>();
+  const previews = (passage: string) => {
+    if (!links) return null;
+    const images: ChatImage[] = [];
+    for (const match of passage.matchAll(links.pattern)) {
+      const image = links.byForm.get(referenceForm(match[1]));
+      if (image && !previewed.has(image.id)) { previewed.add(image.id); images.push(image); }
+    }
+    return images.length > 0 ? <div className="mt-2 flex min-w-0 flex-wrap items-start gap-2.5">
+      {images.map((image) => <InlineImagePreview key={`${image.id}:${image.src}`} image={image} number={links.numbers.get(image.id)!} onOpen={onOpen} />)}
+    </div> : null;
+  };
   let list: { ordered: boolean; items: string[] } | null = null;
   const flush = () => {
     if (!list) return;
-    const items = list.items.map((item, i) => <li key={i}>{inline(item, links, onOpen)}</li>);
-    blocks.push(list.ordered ? <ol key={blocks.length} className="list-decimal space-y-1 pl-5">{items}</ol> : <ul key={blocks.length} className="list-disc space-y-1 pl-5">{items}</ul>);
+    const items = list.items.map((item, i) => <li key={i} className="min-w-0">
+      <p>{inline(item, links, onOpen)}</p>{previews(item)}
+    </li>);
+    blocks.push(list.ordered ? <ol key={blocks.length} className="list-decimal space-y-2 pl-5">{items}</ol> : <ul key={blocks.length} className="list-disc space-y-2 pl-5">{items}</ul>);
     list = null;
   };
   for (const line of text.split("\n")) {
@@ -105,11 +153,13 @@ function Rich({ text, links, onOpen }: { text: string; links: ImageLinks | null;
     }
     flush();
     const heading = line.match(/^\s*#{1,6}\s+(.*)$/);
-    if (heading) blocks.push(<p key={blocks.length} className="font-semibold">{inline(heading[1], links, onOpen)}</p>);
-    else if (line.trim()) blocks.push(<p key={blocks.length}>{inline(line, links, onOpen)}</p>);
+    const passage = heading ? heading[1] : line;
+    if (passage.trim()) blocks.push(<div key={blocks.length} className="min-w-0">
+      <p className={heading ? "font-semibold" : undefined}>{inline(passage, links, onOpen)}</p>{previews(passage)}
+    </div>);
   }
   flush();
-  return <div className="space-y-2">{blocks}</div>;
+  return <div className="min-w-0 space-y-2">{blocks}</div>;
 }
 
 function AgentAvatar({ initial }: { initial: string }) {
@@ -136,24 +186,12 @@ function UserAvatar() {
   );
 }
 
-/** Remembered images a reply names by ID, attached under its text; an image the memory cannot serve is left out. */
-function AnswerImages({ images, onOpen }: { images: ChatImage[]; onOpen: (image: PreviewImage) => void }) {
-  const [failed, setFailed] = useState<Set<string>>(() => new Set());
-  const shown = images.filter((image) => !failed.has(image.id));
-  if (!shown.length) return null;
-  return (
-    <div className="mt-3 flex flex-wrap gap-2">
-      {shown.map((image) => (
-        <figure key={image.id} className="w-28 space-y-1">
-          <button type="button" aria-label={`View image ${image.name}`} onClick={() => onOpen({ src: image.src, caption: image.name })} className="block w-full overflow-hidden rounded-lg border border-paper-line bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src={image.src} alt={image.name} loading="lazy" onError={() => setFailed((old) => new Set(old).add(image.id))} className="h-28 w-full object-cover" />
-          </button>
-          <figcaption className="truncate font-mono text-[10px] text-[#71717A]" title={image.name}>{image.name}</figcaption>
-        </figure>
-      ))}
-    </div>
-  );
+/** Attachments without an explicit textual citation remain available below the answer. */
+function AnswerImages({ images, links, onOpen }: { images: ChatImage[]; links: ImageLinks; onOpen: (image: PreviewImage) => void }) {
+  if (!images.length) return null;
+  return <div className="mt-3 flex min-w-0 flex-wrap items-start gap-2.5">{images.map((image) =>
+    <InlineImagePreview key={`${image.id}:${image.src}`} image={image} number={links.numbers.get(image.id)!} onOpen={onOpen} />
+  )}</div>;
 }
 
 function EvidenceChips({
@@ -194,29 +232,31 @@ function EvidenceChips({
 
 export function MessageBubble({
   message,
-  streamedText,
+  streamedText, streamActive = true,
   onHoverEvidence, onInspectEvidence,
   agentName = "Mira", inlineImageIds = false,
 }: {
   message: ChatMessage;
   streamedText?: string;
+  streamActive?: boolean;
   onHoverEvidence: (id: string | null) => void;
   onInspectEvidence?: (id: string) => void;
   agentName?: string;
-  /** Replace image IDs in the reply text with blue Image #N links (MIRA only) */
+  /** Resolve raw memory IDs as well as numbered image references (MIRA). */
   inlineImageIds?: boolean;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
+  const time = chatTime(message.time);
   if (message.role === "user") {
     return (
       <div className="msg-enter flex flex-col items-end">
         <div className="flex w-full min-w-0 items-end justify-end gap-2.5">
-          <div className="min-w-0 max-w-[76%]">
+          <div className="min-w-0 max-w-[calc(100%_-_42px)] sm:max-w-[86%] xl:max-w-[80%]">
             <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-white px-4 py-2.5 text-[14px] leading-relaxed text-[#1F2023] shadow-sm">
-              {!!message.images?.length && <div className={`grid gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
-                {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="overflow-hidden rounded-lg bg-black/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
+              {!!message.images?.length && <div className={`grid justify-items-start gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
+                {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="block w-fit max-w-full overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={image.src} alt={image.name} className="max-h-64 w-full min-w-32 max-w-sm object-contain" />
+                  <img src={image.src} alt={image.name} className="block h-auto max-h-64 w-auto max-w-full object-contain" />
                 </button>)}
               </div>}
               {message.text}
@@ -224,32 +264,24 @@ export function MessageBubble({
           </div>
           <UserAvatar />
         </div>
-        {message.time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#71717A]">{message.time}</div>}
+        {time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#71717A]">{time}</div>}
         {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
       </div>
     );
   }
 
   const text = message.streaming ? streamedText ?? "" : message.text;
-  const links = inlineImageIds && !message.streaming ? imageLinks(text, message.images ?? []) : null;
+  const links = imageLinks(text, message.images ?? [], inlineImageIds, !!message.streaming);
   const unmatched = links ? (message.images ?? []).filter((image) => !links.matched.has(image.id)) : [];
   return (
     <div className="msg-enter flex flex-col items-start">
       <div className="flex w-full min-w-0 items-start gap-2.5">
         <AgentAvatar initial={agentName.slice(0, 1)} />
-        <div className="min-w-0 max-w-[76%]">
+        <div className="min-w-0 max-w-[calc(100%_-_42px)] sm:max-w-[86%] xl:max-w-[80%]">
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
-            {message.streaming ? text : <Rich text={text} links={links} onOpen={setPreview} />}
-            {message.streaming && <span className="stream-caret" aria-hidden />}
-            {!message.streaming && links && unmatched.length > 0 && (
-              <div className="mt-2 flex flex-wrap gap-1.5">
-                {unmatched.map((image) => {
-                  const number = links.numbers.get(image.id);
-                  return number ? <ImageMention key={image.id} image={image} number={number} onOpen={setPreview} /> : null;
-                })}
-              </div>
-            )}
-            {!message.streaming && !inlineImageIds && !!message.images?.length && <AnswerImages images={message.images} onOpen={setPreview} />}
+            <Rich text={text} links={links} onOpen={setPreview} />
+            {message.streaming && streamActive && <span className="stream-caret" aria-hidden />}
+            {!message.streaming && links && unmatched.length > 0 && <AnswerImages images={unmatched} links={links} onOpen={setPreview} />}
             {!message.streaming && message.detail && <p className="mt-2 whitespace-pre-line border-t border-paper-line pt-2 text-[12px] leading-relaxed text-[#6B6F7A]">{message.detail}</p>}
             {!message.streaming && message.evidenceIds && message.evidenceIds.length > 0 && (
               <EvidenceChips ids={message.evidenceIds} onHover={onHoverEvidence} onInspect={onInspectEvidence} />
@@ -257,7 +289,7 @@ export function MessageBubble({
           </div>
         </div>
       </div>
-      <div className="mt-1 pl-10 font-mono text-[10px] text-[#71717A]">{agentName} · {message.time}</div>
+      <div className="mt-1 pl-10 font-mono text-[10px] text-[#71717A]">{agentName}{time ? ` · ${time}` : ""}</div>
       {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
     </div>
   );

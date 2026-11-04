@@ -8,6 +8,7 @@ import { StepRow } from "../PipelinePanel";
 import { PipelineSection } from "../SidebarParts";
 import { KnowledgeGraph } from "./KnowledgeGraph";
 import { MemoryUnitCard } from "./MemoryUnitCard";
+import { evidenceTitle, visibleBaselineItems } from "@/lib/baseline-evidence-display";
 
 
 /** A baseline's query path: its steps in order, side-by-side steps in boxes, then the
@@ -31,9 +32,9 @@ function FlowPanel({ flow }: { flow: BaselineFlow }) {
 
 /** A baseline beside the conversation, laid out like MIRA-MEM's: the pipeline above the evidence. */
 export function BaselineChatPanel({ name, baseline }: { name: string; baseline: BaselineState }) {
-  return <div className="flex h-full flex-col bg-white">
+  return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-white">
     <PipelineSection steps={baseline.flow.steps} idle={!baseline.job}><FlowPanel flow={baseline.flow} /></PipelineSection>
-    <div className="min-h-0 flex-1 overflow-y-auto bg-white scroll-dark px-5 pb-4 pt-3">
+    <div className="min-h-[min(18rem,40dvh)] flex-1 overflow-y-auto bg-white scroll-dark px-3 pb-4 pt-3 sm:px-4">
       <BaselineEvidence name={name} baseline={baseline} />
     </div>
   </div>;
@@ -47,7 +48,7 @@ function BaselineEvidence({ name, baseline }: { name: string; baseline: Baseline
   const [preview, setPreview] = useState<PreviewImage | null>(null);
   const [kind, setKind] = useState<"memories" | "graph">("memories");
   const run = baseline.evidence, memoryId = baseline.memory?.id, structure = baseline.structure, index = baseline.index;
-  const stages = run?.stages ?? [], items = run?.items ?? [], queryImages = run?.query_images ?? [];
+  const stages = run?.stages ?? [], items = visibleBaselineItems(run?.items ?? []);
   const graph = useMemo(() => {
     if (!run?.graph || !structure || !index) return null;
     const relations = new Map(structure.relations.map((relation) => [relation.id, relation]));
@@ -65,16 +66,6 @@ function BaselineEvidence({ name, baseline }: { name: string; baseline: Baseline
         label="Knowledge-graph entities matched by the question and their neighbours" />
     </article>;
   else body = <>
-    {queryImages.length > 0 && <div className="space-y-2 rounded-xl border border-ink-line bg-[#EFF0F1] p-3">
-      <span className="font-mono text-[10px] uppercase tracking-wider text-mist">Query images</span>
-      {queryImages.map((query) => <div key={query.id} className="flex items-start gap-2">
-        {image(query.image) && <button type="button" aria-label="Open question image" onClick={() => setPreview({ src: image(query.image)!, caption: query.caption ?? "Question image" })}>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={image(query.image)!} alt="Question image" className="h-14 w-14 rounded-md border border-ink-line object-cover" />
-        </button>}
-        {query.caption && <p className="min-w-0 text-[12px] leading-relaxed text-[#34373B]">{query.caption}</p>}
-      </div>)}
-    </div>}
     {items.length === 0 ? <Empty>{name} retrieved no memories for this question.</Empty>
       : items.map((item, i) => {
         const unit = index?.units.get(item.id);
@@ -100,6 +91,7 @@ function Evidence({ item, rank, stage, src, hovered, onHover, onImage }: {
   item: BaselineItem; rank: number; stage?: string; src: string | null; hovered: boolean;
   onHover: (id: string | null) => void; onImage: (image: PreviewImage) => void;
 }) {
+  const title = evidenceTitle(item.title, item.kind === "raw" ? "Conversation" : "Image memory");
   return <article id={`ev-${item.id}`} data-evidence-note={item.id} onMouseEnter={() => onHover(item.id)} onMouseLeave={() => onHover(null)}
     className={`overflow-hidden rounded-xl border bg-white text-[#293444] ${hovered ? "border-[#71717A] ring-2 ring-[#71717A]/30" : "border-[#E4E4E7]"}`}>
     <header className="border-b border-[#E5E7EB] px-4 pb-2.5 pt-3">
@@ -107,14 +99,14 @@ function Evidence({ item, rank, stage, src, hovered, onHover, onImage }: {
         <span className="rounded bg-[#DCE8ED] px-2 py-0.5 font-mono font-semibold text-[#476477]">{item.kind}</span>
         <span className="ml-auto text-[#7A817F]">#{rank}</span>
       </div>
-      <h4 className="text-[13px] font-medium leading-snug text-[#263447]">{item.title}</h4>
+      <h4 className="text-[13px] font-medium leading-snug text-[#263447]">{title}</h4>
       {stage && <p className="mt-1 text-[10px] text-[#747D83]">{stage}</p>}
     </header>
     <div className="space-y-2 px-4 py-3">
-      {src && <button type="button" aria-label={`Open image of ${item.title}`} onClick={() => onImage({ src, caption: item.title })}
+      {src && <button type="button" aria-label={`Open image of ${title}`} onClick={() => onImage({ src, caption: title })}
         className="block w-full overflow-hidden rounded-lg border border-[#E4E4E7] bg-[#F4F4F5]">
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={src} alt={item.title} loading="lazy" className="h-40 w-full object-contain" />
+        <img src={src} alt={title} loading="lazy" className="h-40 w-full object-contain" />
       </button>}
       {item.text && <p className="whitespace-pre-wrap break-words text-[12px] leading-[1.65] text-[#344352]">{item.text.length > 900 ? `${item.text.slice(0, 900)}…` : item.text}</p>}
     </div>

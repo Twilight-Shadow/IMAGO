@@ -1,6 +1,8 @@
 "use client";
 
+import type { EvidenceKind } from "@/lib/mock";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { AppVersionNotice } from "@/components/AppVersionNotice";
 import { ChatPanel, MemoryPage, MethodPlaceholder, MiraArchitecture, NavRail, type Page } from "@/components/Sidebar";
 import { KnowledgeNotice, MiraRecap, TodoPage } from "@/components/MiraInsights";
 import { useMiraInsights, type MiraTodo } from "@/lib/use-mira-insights";
@@ -8,7 +10,7 @@ import { ImportPage } from "@/components/ImportPage";
 import { BaselineChatPanel } from "@/components/baseline/BaselinePanels";
 import { ChatArea } from "@/components/ChatArea";
 import { jobRunning, memoryAsset, memoryGet, memoryPost, type ChatSession, type MemorySnapshot, type MemoryJob, type SavedMemory } from "@/lib/memory-api";
-import { createSession, fetchSessionHistory, fetchSessions, historyMessages, requestSessionTitle } from "@/lib/chat-sessions";
+import { createSession, fetchSessionHistory, fetchSessions, historyMessages, requestSessionTitle, selectSession } from "@/lib/chat-sessions";
 import { buildNotes, evidenceForSession, type RetrievalEvidence } from "@/lib/evidence-notes";
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
@@ -33,13 +35,17 @@ function explanation(raw?: string) {
   return match ? match[1].trim() : undefined;
 }
 
+function answerAttachments(job: MemoryJob, answer: string) {
+  // A reply can also name the question's own uploads; map those IDs to the image it shows.
+  const cited = [...(job.result?.answer_images ?? []), ...(job.images ?? []).filter((image) => answer.toLowerCase().includes(image.id.toLowerCase()))];
+  return cited.filter((image, index) => cited.findIndex((item) => item.id === image.id) === index)
+    .map((image) => ({ id: image.id, name: image.id, src: memoryAsset(job.memory_id, image.id) }));
+}
+
 function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessage {
   const notes = buildNotes(evidence ?? null);
   const answer = job.result?.answer ?? "";
-  // A reply can also name the question's own uploads; map those IDs to the image it shows.
-  const cited = [...(job.result?.answer_images ?? []), ...(job.images ?? []).filter((image) => answer.toLowerCase().includes(image.id.toLowerCase()))];
-  const images = cited.filter((image, index) => cited.findIndex((item) => item.id === image.id) === index)
-    .map((image) => ({ id: image.id, name: image.id, src: memoryAsset(job.memory_id, image.id) }));
+  const images = answerAttachments(job, answer);
   return { id: nextId(), role: "agent", time: nowTime(), text: answer, detail: evidence?.factual.blocks ? undefined : explanation(job.result?.reader_output),
     retrievalEvidence: evidence, evidenceJobId: job.id,
     evidenceIds: [...notes.factual.filter((note) => note.used), ...notes.background].map((note) => note.id),
@@ -57,6 +63,7 @@ export default function Home() {
   const [askJob, setAskJob] = useState<MemoryJob | null>(null);
   const [inspectedMessage, setInspectedMessage] = useState<ChatMessage | null>(null);
   const [evidence, setEvidence] = useState<RetrievalEvidence | null>(null);
+  const [miraEvidenceKind, setMiraEvidenceKind] = useState<EvidenceKind>("factual");
   const [hoveredEvidence, setHoveredEvidence] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(false);
@@ -133,20 +140,25 @@ export default function Home() {
     releaseChatImages();
     awaited.current = null; answered.current = null;
     try {
+      await selectSession(memoryId, sessionId);
+      if (version !== sessionVersion.current || currentId.current !== memoryId) return;
       const history = await fetchSessionHistory(memoryId, sessionId);
       if (version !== sessionVersion.current || currentId.current !== memoryId) return;
       let next = historyMessages(history, memoryId);
-      if (runningJob && runningJob.session_id === sessionId) {
-        if (runningJob.question && !next.some((message) => message.role === "user" && message.text === runningJob.question)) {
-          next = [...next, { id: nextId(), role: "user", text: runningJob.question, time: "", images: [] }];
+      const restoredJob = runningJob?.session_id === sessionId ? runningJob
+        : history.job?.session_id === sessionId ? history.job : null;
+      if (restoredJob) {
+        if (restoredJob.question && !next.some((message) => message.role === "user" && message.text === restoredJob.question)) {
+          next = [...next, { id: nextId(), role: "user", text: restoredJob.question, time: "", images: [] }];
         }
-        if (runningJob.result?.answer != null && !next.some((message) => message.role === "agent" && message.text === runningJob.result?.answer)) {
-          next = [...next, answerMessage(runningJob, runningJob.result.evidence)];
+        if (restoredJob.result?.answer != null && !next.some((message) => message.role === "agent" && message.text === restoredJob.result?.answer)) {
+          next = [...next, answerMessage(restoredJob, evidenceForSession(restoredJob.result.evidence ?? null, sessionId) ?? undefined)];
         }
-        setAskJob(runningJob);
-        if (runningJob.result?.evidence && (runningJob.result.answer != null || !jobRunning(runningJob))) setEvidence(runningJob.result.evidence);
-        awaited.current = runningJob.id;
-        answered.current = runningJob.result?.answer != null ? runningJob.id : null;
+        const restoredEvidence = evidenceForSession(restoredJob.result?.evidence ?? null, sessionId);
+        setAskJob({ ...restoredJob, result: { ...restoredJob.result, evidence: restoredEvidence ?? undefined } });
+        if (restoredEvidence && (restoredJob.result?.answer != null || !jobRunning(restoredJob))) setEvidence(restoredEvidence);
+        awaited.current = jobRunning(restoredJob) ? restoredJob.id : null;
+        answered.current = restoredJob.result?.answer != null ? restoredJob.id : null;
       }
       setMessages(next);
       if (history.session.title_status === "pending" && next.length) void ensureSessionTitle(memoryId, sessionId);
@@ -160,7 +172,8 @@ export default function Home() {
   const loadSessionsForMemory = useCallback(async (memoryId: string, preferred: string | null, runningJob: MemoryJob | null, memoryVersion: number) => {
     setSessionsLoading(true);
     try {
-      let items = await fetchSessions(memoryId);
+      const listing = await fetchSessions(memoryId);
+      let items = listing.sessions;
       if (memoryVersion !== selectionVersion.current || currentId.current !== memoryId) return;
       if (!items.length) {
         const created = await createSession(memoryId);
@@ -168,7 +181,8 @@ export default function Home() {
         items = [created];
       }
       setSessions(items);
-      const chosen = (preferred ? items.find((item) => item.id === preferred) : null) ?? items[0];
+      const chosenId = preferred ?? listing.active_session_id;
+      const chosen = (chosenId ? items.find((item) => item.id === chosenId) : null) ?? items[0];
       if (chosen) await openChatSession(memoryId, chosen.id, runningJob?.session_id === chosen.id ? runningJob : null);
     } catch (e) {
       if (memoryVersion === selectionVersion.current) setMemoryError(e instanceof Error ? e.message : "Could not load chats.");
@@ -342,12 +356,13 @@ export default function Home() {
   const baseline = baselines[method] ?? null;
   const available = mira || !!baseline;
   const chatPanel = mira
-    ? <ChatPanel pipeline={pipeline} evidence={evidenceForSession(inspectedMessage?.retrievalEvidence ?? evidence, activeSessionId)} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence}
+    ? <ChatPanel evidenceKind={miraEvidenceKind} onEvidenceKind={setMiraEvidenceKind} pipeline={pipeline} evidence={evidenceForSession(inspectedMessage?.retrievalEvidence ?? evidence, activeSessionId)} inspection={!!inspectedMessage} onLatestEvidence={() => { setInspectedMessage(null); setHoveredEvidence(null); }} memoryId={snapshot?.memory.id ?? null} hoveredEvidence={hoveredEvidence} onHoverEvidence={setHoveredEvidence}
         answering={!inspectedMessage && (sending || (jobRunning(askJob) && askJob?.result?.answer == null))} />
     : baseline ? <BaselineChatPanel key={method} name={method} baseline={baseline} /> : null;
 
   return (
-    <main className="flex h-dvh flex-col overflow-hidden md:flex-row">
+    <main className="flex h-dvh min-h-0 min-w-0 flex-col overflow-hidden lg:flex-row">
+      <AppVersionNotice />
       <NavRail method={method} onMethodChange={changeMethod} page={page} onPage={setPage} locked={dirty}
         sessions={mira ? sessions : []} activeSessionId={activeSessionId}
         onSelectSession={selectChatSession} onNewSession={() => void newChat()}
@@ -355,11 +370,11 @@ export default function Home() {
 
       {/* Chat: the retrieval pipeline and evidence beside the conversation */}
       <div className={`${page === "chat" && available ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
-        <div className="hidden w-[26%] min-w-[300px] max-w-[430px] shrink-0 border-r border-ink-line md:block">{chatPanel}</div>
+        <div className="hidden min-w-0 w-[clamp(18rem,28vw,30rem)] shrink-0 border-r border-ink-line xl:block">{chatPanel}</div>
         {sidebarOpen && (
-          <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-label="Retrieval pipeline and evidence">
+          <div className="fixed inset-0 z-40 xl:hidden" role="dialog" aria-modal="true" aria-label="Retrieval pipeline and evidence">
             <div className="absolute inset-0 bg-black/30" onClick={() => setSidebarOpen(false)} aria-hidden />
-            <div className="absolute inset-y-0 left-0 w-[88%] max-w-[400px] border-r border-ink-line shadow-2xl">{chatPanel}</div>
+            <div className="absolute inset-y-0 left-0 flex w-[94%] max-w-[520px] min-h-0 flex-col border-r border-ink-line bg-white shadow-2xl"><div className="flex shrink-0 justify-end border-b border-ink-line px-3 py-2"><button type="button" onClick={() => setSidebarOpen(false)} className="rounded-md border border-ink-line px-3 py-1.5 text-[12px] text-[#52525B] hover:bg-[#F4F4F5]">Close panels</button></div><div className="min-h-0 flex-1">{chatPanel}</div></div>
           </div>
         )}
         <div className={`${mira ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="MIRA-MEM conversation">
@@ -367,9 +382,11 @@ export default function Home() {
             key={`${snapshot?.memory.id ?? 'sample'}:${activeSessionId ?? 'loading'}`}
             messages={messages}
             inlineImageIds
+            streamActive={askJob?.stage === "answer"}
+            streamedImages={askJob ? answerAttachments(askJob, askJob.answer_partial ?? "") : []}
             streamedText={askJob && jobRunning(askJob) && askJob.result?.answer == null ? askJob.answer_partial ?? "" : ""}
             context={<div className="space-y-3">
-              <KnowledgeNotice updates={knowledgeUpdates} onOpen={() => setPage("todo")} hidden={sending || working} />
+              <KnowledgeNotice updates={[...knowledgeUpdates, ...(insights.data?.scheduleUpdates ?? []).filter((update) => sessionMatches(update.session_id, activeSessionId)).map((update) => ({ issue: update.message }))]} onOpen={() => setPage("todo")} hidden={sending || working} />
               <MiraRecap insights={insights} hasMemory={!!snapshot} hidden={sending || working} />
             </div>}
             suggestion={ghostSuggestion}
@@ -385,7 +402,7 @@ export default function Home() {
             onInspectEvidence={(message, id) => {
               if (!message.retrievalEvidence) return;
               setInspectedMessage(message); setHoveredEvidence(id);
-              if (window.matchMedia("(max-width: 767px)").matches) setSidebarOpen(true);
+              if (window.matchMedia("(max-width: 1279px)").matches) setSidebarOpen(true);
             }}
             onSend={handleSend}
             onClear={() => void newChat()}
@@ -397,6 +414,7 @@ export default function Home() {
           <ChatArea
             key={method}
             agentName={method}
+            streamActive={baseline.job?.stage === "answer"}
             messages={baseline.messages}
             streamedText={baseline.busy && baseline.job?.result?.answer == null ? baseline.job?.answer_partial ?? "" : ""}
             busy={baseline.busy}

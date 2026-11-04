@@ -8,12 +8,17 @@ export type MiraTodo = {
   id: string; title: string; reason: string; prompt: string; status: "open" | "done" | "dismissed";
   rank: number; updatedAt: string;
 };
+export type MiraSchedule = {
+  id: string; title: string; date: string | null; status: "open" | "done";
+  updatedAt: string; completedAt?: string; responsibility?: string; needsReplan?: boolean;
+};
 export type KnowledgeTriple = {
   subject: string; predicate: string; object: string;
   valid_time?: { date?: string; start?: string; end?: string };
 };
 export type KnowledgeOption = KnowledgeTriple & { id: string; label: string };
 export type KnowledgeUpdate = {
+  title?: string;
   id: string; fact_id: string; turn_id: string; user_turn_id?: string; session_id?: string;
   claim: string; issue: string;
   source?: { turn_id?: string; date?: string; text?: string };
@@ -22,15 +27,21 @@ export type KnowledgeUpdate = {
   createdAt: string; updatedAt: string;
   resolution?: { choice: string; triple?: KnowledgeTriple; at?: string };
 };
+export type ScheduleConflict = {
+  id: string; title: string; message: string; affectedIds: string[]; status: "pending";
+  options: { id: string; action: "replan" | "reschedule"; label: string; requiresDate?: boolean }[];
+  anchorId?: string; anchorDate?: string; anchorTitle?: string; session_id?: string;
+};
 export type MiraInsights = {
   recap: { text: string; updatedAt: string } | null;
-  todos: MiraTodo[]; topTodo: MiraTodo | null;
+  todos: MiraTodo[]; topTodo: MiraTodo | null; schedules: MiraSchedule[];
   knowledgeUpdates: KnowledgeUpdate[]; knowledgeArchive: KnowledgeUpdate[];
+  scheduleUpdates?: ScheduleConflict[];
   context: { sourceCount: number; latestDate: string; sessionId: string; historical: boolean };
   updatedAt: string; stale: boolean; status: "empty" | "ready" | "refreshing" | "error" | "disabled"; error?: string;
 };
 
-// Recap and TODO/Knowledge Update are backed by the live insights API.
+// Recap, TODO, Schedule and Knowledge Update share the insights API.
 export const RECAP_ENABLED = true;
 export const DISABLED_RECAP = "Recap generation is temporarily disabled while testing.";
 
@@ -41,6 +52,8 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
   const [error, setError] = useState("");
   const [updatingTodo, setUpdatingTodo] = useState<string | null>(null);
   const [updatingKnowledge, setUpdatingKnowledge] = useState<string | null>(null);
+  const [updatingSchedule, setUpdatingSchedule] = useState<string | null>(null);
+  const [updatingScheduleConflict, setUpdatingScheduleConflict] = useState<string | null>(null);
   const generation = useRef(0);
   const currentId = useRef(memoryId);
   const controller = useRef<AbortController | null>(null);
@@ -97,7 +110,7 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
     ++lifecycle.current;
     currentId.current = memoryId;
     if (previousId.current !== memoryId) {
-      setData(null); setError(""); setUpdatingTodo(null); setUpdatingKnowledge(null); pendingReload.current = false;
+      setData(null); setError(""); setUpdatingTodo(null); setUpdatingKnowledge(null); setUpdatingSchedule(null); setUpdatingScheduleConflict(null); pendingReload.current = false;
     }
     previousId.current = memoryId;
     if (memoryId) void load();
@@ -116,9 +129,10 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
   }, [memoryId]);
 
   const finishMutation = useCallback((token: number) => {
-    if (mutation.current?.token === token) mutation.current = null;
-    if (currentId.current === memoryId) {
-      setUpdatingTodo(null); setUpdatingKnowledge(null);
+    const ownsMutation = mutation.current?.token === token;
+    if (ownsMutation) mutation.current = null;
+    if (ownsMutation && currentId.current === memoryId) {
+      setUpdatingTodo(null); setUpdatingKnowledge(null); setUpdatingSchedule(null); setUpdatingScheduleConflict(null);
       if (pendingReload.current) { pendingReload.current = false; void load(); }
     }
   }, [memoryId, load]);
@@ -133,6 +147,33 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
       const next = await memoryPost<MiraInsights>({ op: "todo-update", memory_id: memoryId, todo_id: todo.id, status });
       if (active()) { setData(next); if (next.stale && next.status !== "error") pendingReload.current = true; }
     } catch (e) { if (active()) setError(e instanceof Error ? e.message : "The TODO could not be updated."); }
+    finally { finishMutation(token.token); }
+  }, [memoryId, beginMutation, finishMutation]);
+
+  const updateSchedule = useCallback(async (item: MiraSchedule, status: MiraSchedule["status"]) => {
+    if (!memoryId || mutation.current?.memoryId === memoryId) return;
+    const token = beginMutation();
+    if (!token) return;
+    const active = () => currentId.current === memoryId && lifecycle.current === token.life;
+    setUpdatingSchedule(item.id);
+    try {
+      const next = await memoryPost<MiraInsights>({ op: "schedule-update", memory_id: memoryId, schedule_id: item.id, status });
+      if (active()) { setData(next); if (next.stale && next.status !== "error") pendingReload.current = true; }
+    } catch (e) { if (active()) setError(e instanceof Error ? e.message : "The schedule could not be updated."); }
+    finally { finishMutation(token.token); }
+  }, [memoryId, beginMutation, finishMutation]);
+
+  const resolveScheduleConflict = useCallback(async (update: ScheduleConflict, optionId: string, date?: string) => {
+    if (!memoryId || mutation.current?.memoryId === memoryId) return;
+    const token = beginMutation();
+    if (!token) return;
+    const active = () => currentId.current === memoryId && lifecycle.current === token.life;
+    setUpdatingScheduleConflict(update.id);
+    try {
+      const next = await memoryPost<MiraInsights>({ op: "schedule-resolve", memory_id: memoryId,
+        update_id: update.id, option_id: optionId, ...(date ? { date } : {}) });
+      if (active()) setData(next);
+    } catch (e) { if (active()) setError(e instanceof Error ? e.message : "The schedule could not be adjusted."); }
     finally { finishMutation(token.token); }
   }, [memoryId, beginMutation, finishMutation]);
 
@@ -158,8 +199,8 @@ export function useMiraInsights(memoryId: string | null, refreshKey: string | nu
   }, [memoryId, beginMutation, finishMutation]);
 
   return {
-    data, busy, error, updatingTodo, updatingKnowledge,
-    refresh: () => load(true), updateTodo, resolveKnowledge,
+    data, busy, error, updatingTodo, updatingKnowledge, updatingSchedule, updatingScheduleConflict,
+    refresh: () => load(true), updateTodo, updateSchedule, resolveKnowledge, resolveScheduleConflict,
   };
 }
 export type MiraInsightsState = ReturnType<typeof useMiraInsights>;

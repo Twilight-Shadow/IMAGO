@@ -2,6 +2,7 @@ import type { ArchitectureView } from "./architecture";
 import type { EpisodeRecord, FactRecord, MemorySnapshot, RecordSelection } from "./memory-api";
 import { hyperedgeHull } from "./hull";
 import { forceLayout, seedPosition, type ForceLink } from "./force-layout";
+import type { CommunityNode, CommunityEdge, CommunityCrop } from "./evidence-notes";
 import { MMKG_STYLE } from "./graph-style";
 
 export type Point = { x: number; y: number };
@@ -15,10 +16,10 @@ export type SceneNode = Point & {
   /** Shown, with its name on hover, but not selectable */
   inert?: boolean;
   /** MGIDT/MG image thumbnail source; drawn only when zoomed in. */
-  visual?: { imageId: string; cropId?: string };
+  visual?: { imageId: string; cropId?: string; src?: string };
 };
 export type SceneEdge = {
-  a: Point; b: Point; color: string; key: string; dashed?: boolean; arrow?: boolean; fact?: FactRecord; bend?: number; label?: string;
+  a: Point; b: Point; color: string; key: string; dashed?: boolean; arrow?: boolean; fact?: FactRecord; bend?: number; label?: string; inspectable?: boolean;
   /** Records the edge connects (recordKey); it lights up when one of them is selected */
   ends?: string[];
   /** Opacity and width while nothing is selected (.38 and 1 by default) */
@@ -166,27 +167,35 @@ function hypergraph(graph: Graph): MemoryScene {
   return { nodes, edges: [], hulls, planes: [], bounds: extent([...nodes, ...corners], 40), labelScale: 0.65, labelSize: MMKG_STYLE.labelSize };
 }
 
-/** MMKG facts and the exact episode/segment memberships used by ECHO. */
-function knowledgeGraph(graph: Graph): MemoryScene {
-  const entities = [...graph.entity].sort(byId), groups = [...(graph.groups ?? [])].sort(byId);
-  const slot = new Map(entities.map((e, i) => [e.id, i]));
-  const groupSlot = new Map(groups.map((g, i) => [g.id, entities.length + i]));
-  const neighbours = Array.from({ length: entities.length + groups.length }, () => [] as number[]);
+/** The force layout shared by MMKG and retrieved communities. Inputs remain native identities. */
+export function graphPositions(ids: string[], connections: { subject: string; object: string }[]): Point[] {
+  const slot = new Map(ids.map((id, i) => [id, i]));
+  const neighbours = Array.from({ length: ids.length }, () => [] as number[]);
   const pairs = new Set<string>(), links: ForceLink[] = [];
   function connect(a: number | undefined, b: number | undefined) {
     const key = a! < b! ? `${a}:${b}` : `${b}:${a}`;
     if (a == null || b == null || a === b || pairs.has(key)) return;
     pairs.add(key); neighbours[a].push(b); neighbours[b].push(a); links.push({ a, b, length: 0 });
   }
-  for (const fact of graph.fact) connect(slot.get(fact.subject_id), slot.get(fact.object_id));
-  for (const edge of graph.associations ?? []) connect(groupSlot.get(edge.subject), slot.get(edge.object));
+  for (const edge of connections) connect(slot.get(edge.subject), slot.get(edge.object));
   // Hubs get longer links, so their many leaves have room around them.
   for (const link of links) link.length = 70 + 9 * Math.sqrt(Math.max(neighbours[link.a].length, neighbours[link.b].length));
   const { rank, main } = connectedOrder(neighbours), hub = busiest(neighbours);
-  const at = forceLayout(neighbours.map((_, i) => {
+  return forceLayout(neighbours.map((_, i) => {
     const g = pull(main, i, hub);
     return { ...seedPosition(rank[i], 20), r: 24, charge: -90, sx: g, sy: g };
   }), links, { iterations: 180 });
+}
+
+/** MMKG facts and the exact episode/segment memberships used by ECHO. */
+function knowledgeGraph(graph: Graph): MemoryScene {
+  const entities = [...graph.entity].sort(byId), groups = [...(graph.groups ?? [])].sort(byId);
+  const slot = new Map(entities.map((e, i) => [e.id, i]));
+  const groupSlot = new Map(groups.map((g, i) => [g.id, entities.length + i]));
+  const at = graphPositions([...entities.map((e) => e.id), ...groups.map((g) => g.id)], [
+    ...graph.fact.map((fact) => ({ subject: fact.subject_id, object: fact.object_id })),
+    ...(graph.associations ?? []),
+  ]);
   const visual = new Map<string, { imageId: string; cropId?: string }>();
   for (const link of graph.alignment) visual.set(link.entity_id, { imageId: link.image_id, cropId: link.crop_id });
   const nodes: SceneNode[] = entities.map((e, i) => ({ ...at[i], key: "tkg-" + e.id, label: e.name, color: MMKG_STYLE.nodeStroke,
@@ -206,6 +215,49 @@ function knowledgeGraph(graph: Graph): MemoryScene {
       ends: [recordKey({ kind: "entity", id: edge.object })] });
   }
   return { nodes, edges, hulls: [], planes: [], bounds: extent(nodes, 80), labelScale: 0.45, labelSize: MMKG_STYLE.labelSize };
+}
+
+/** A retrieved community uses the same graph layout and renderer without making store records. */
+export function communityScene(community: CommunityNode[], inputEdges: CommunityEdge[],
+  crops: Record<string, CommunityCrop[]> = {}): MemoryScene {
+  const byId = new Map(community.map((node) => [node.id, node]));
+  if (byId.size !== community.length) throw new Error("Duplicate community node ID");
+  const edges = inputEdges.map((edge) => {
+    const a = byId.get(edge.subject), b = byId.get(edge.object);
+    if (!a || !b) throw new Error("Community edge has an absent endpoint");
+    if (edge.kind === "association" || (edge.relation === "associate with" && (a.kind !== "entity" || b.kind !== "entity"))) {
+      if ((a.kind === "entity") === (b.kind === "entity")) throw new Error("Community membership must join a group and an entity");
+      return a.kind === "entity" ? { ...edge, subject: edge.object, object: edge.subject } : edge;
+    }
+    if (a.kind !== "entity" || b.kind !== "entity") throw new Error("Community fact must join entities");
+    return edge;
+  });
+  const at = graphPositions(community.map((node) => node.id), edges);
+  const positions = new Map(community.map((node, i) => [node.id, at[i]]));
+  const nodes: SceneNode[] = community.map((node, i) => ({ ...at[i], key: node.id, label: node.name,
+    color: MMKG_STYLE.nodeStroke, inert: node.kind !== "entity",
+    ...(node.kind === "entity" ? { selection: { kind: "entity" as const, id: node.id } } : {}),
+    ...(node.kind === "entity" && crops[node.id]?.[0] ? { visual: {
+      imageId: crops[node.id][0].image_id, cropId: crops[node.id][0].crop_id,
+      src: crops[node.id][0].src } } : {}),
+  }));
+  const scenes: SceneEdge[] = edges.map((edge) => ({ key: edge.id,
+    a: positions.get(edge.subject)!, b: positions.get(edge.object)!, label: edge.relation, inspectable: true,
+    arrow: edge.kind === "association" || edge.relation === "associate with" || edge.directed !== false,
+    color: MMKG_STYLE.edgeStroke, width: MMKG_STYLE.edgeWidth, alpha: MMKG_STYLE.edgeOpacity,
+    ends: [edge.subject, edge.object].filter((id) => byId.get(id)?.kind === "entity")
+      .map((id) => recordKey({ kind: "entity", id })),
+  }));
+  const parallel = new Map<string, number[]>();
+  edges.forEach((edge, i) => {
+    const pair = [edge.subject, edge.object].sort().join("|");
+    parallel.set(pair, [...(parallel.get(pair) ?? []), i]);
+  });
+  for (const group of parallel.values()) group.forEach((i, rank) => {
+    scenes[i].bend = (rank - (group.length - 1) / 2) * 34 * (edges[i].subject <= edges[i].object ? 1 : -1);
+  });
+  return { nodes, edges: scenes, hulls: [], planes: [], bounds: extent(nodes, 80),
+    labelScale: 0.45, labelSize: MMKG_STYLE.labelSize };
 }
 
 /** MGIDT: one decomposition tree per image (image → regions → objects), in rows. */
@@ -241,7 +293,7 @@ function imageForest(graph: Graph): MemoryScene {
     height = Math.max(height, top + rowHeight + 100);
     left += treeWidth + 80;
   }
-  return { nodes, edges, hulls: [], planes: [], bounds: { x: 0, y: 0, width, height }, labelScale: 0.45, labelSize: 24 };
+  return { nodes, edges, hulls: [], planes: [], bounds: { x: 0, y: 0, width, height }, labelScale: 0.45, labelSize: MMKG_STYLE.labelSize };
 }
 
 const PLANE = { width: 1100, height: 560, skew: 0.5, squash: 0.46, gap: 160, left: 60, top: 70 };

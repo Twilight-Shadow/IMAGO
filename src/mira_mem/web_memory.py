@@ -321,13 +321,16 @@ class Repository:
         dump(path, info)
 
     def sessions(self, identifier):
-        return {"sessions": chat_sessions.list_sessions(self.directory(identifier))}
+        return chat_sessions.session_listing(self.directory(identifier))
 
     def create_session(self, identifier, title=None):
         return {"session": chat_sessions.create_session(self.directory(identifier), title)}
 
     def session_history(self, identifier, session_id):
         return chat_sessions.history(self.directory(identifier), session_id)
+
+    def select_session(self, identifier, session_id):
+        return chat_sessions.select_session(self.directory(identifier), session_id)
 
     def title_session(self, identifier, session_id):
         return {"session": chat_sessions.title_session(self.root, self.directory(identifier), session_id)}
@@ -910,6 +913,8 @@ def main():
             result = repo.sessions(identifier)
         elif op == "session-history":
             result = repo.session_history(identifier, request.get("session_id"))
+        elif op == "session-select":
+            result = repo.select_session(identifier, request.get("session_id"))
         elif op == "session-create":
             result = repo.create_session(identifier, request.get("title"))
         elif op == "session-title":
@@ -923,6 +928,13 @@ def main():
         elif op == "todo-update":
             from .insights import update_todo
             result = update_todo(repo, identifier, request.get("todo_id"), request.get("status"))
+        elif op == "schedule-update":
+            from .insights import update_schedule
+            result = update_schedule(repo, identifier, request.get("schedule_id"), request.get("status"))
+        elif op == "schedule-resolve":
+            from .insights import resolve_schedule_conflict
+            result = resolve_schedule_conflict(repo, identifier, request.get("update_id"),
+                                               request.get("option_id"), date=request.get("date"))
         elif op == "knowledge-update":
             from .insights import resolve_knowledge_update
             result = resolve_knowledge_update(repo, identifier, request.get("update_id"),

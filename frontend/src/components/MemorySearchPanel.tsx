@@ -110,7 +110,7 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
   const total = data?.total ?? results.length;
   const canSearch = !!active && (active === "images" ? !!image || !!text.images.trim() : !!text[active].trim());
 
-  return <aside aria-label="Memory search" className="w-full shrink-0 lg:h-full lg:w-[360px] lg:overflow-y-auto lg:pl-1 scroll-paper">
+  return <aside aria-label="Memory search" className="w-full min-w-0 shrink-0 2xl:h-full 2xl:w-[clamp(18rem,28%,28rem)] 2xl:overflow-y-auto 2xl:pl-1 scroll-paper">
     <section className="overflow-hidden rounded-2xl border border-paper-line bg-paper-card">
       <header className="border-b border-paper-line px-4 py-3.5">
         <h2 className="text-[13px] font-medium tracking-[-0.01em] text-[#3F3F46]">Search memory</h2>
@@ -148,7 +148,7 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
     </section>
 
     <section aria-label="Search results" className="mt-4 overflow-hidden rounded-2xl border border-paper-line bg-paper-card">
-      <header className="flex items-center justify-between gap-3 border-b border-paper-line px-4 py-3">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-paper-line px-4 py-3">
         <div><h3 className="text-[12px] font-medium text-[#3F3F46]">Results</h3>{active && <p className="mt-0.5 text-[10px] text-[#A1A1AA]">{activeLabel} search{data?.scope ? ` · ${data.scope}` : ""}</p>}</div>
         {!!data && <span className="font-mono text-[10px] text-[#A1A1AA]">{total} match{total === 1 ? "" : "es"}</span>}
       </header>
@@ -160,7 +160,7 @@ export function MemorySearchPanel({ memoryId, onFocus, disabled = false }: {
           : !visible.length ? <ResultPlaceholder text="No matches in this memory." />
           : visible.map((result) => <SearchResultRow key={`${result.kind}:${result.id}`} result={result} memoryId={memoryId} onFocus={onFocus} disabled={disabled} />)}
       </div>
-      {pages > 1 && <footer className="flex items-center justify-between gap-3 border-t border-paper-line px-4 py-2.5">
+      {pages > 1 && <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-paper-line px-4 py-2.5">
         <span className="font-mono text-[10px] text-[#A1A1AA]">{page} / {pages}</span>
         <div className="flex gap-1">
           <button type="button" disabled={page <= 1} onClick={() => setPage((value) => Math.max(1, value - 1))} className="rounded-md border border-[#E4E4E7] bg-white px-2 py-1 text-[10px] text-[#52525B] disabled:opacity-35">Previous</button>

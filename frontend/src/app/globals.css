@@ -9,6 +9,8 @@ body {
 
 /* App root matches the light panels on overscroll */
 body {
+  /* The typography build pass scales this base without changing rem spacing. */
+  font-size: 1rem;
   background: #ffffff;
   color: #3f3f46;
 }
