@@ -9,7 +9,15 @@ from .util import normalize, stable_id, canonical_json
 from .invariants import fact_supported_entity_ids
 
 
-def merge_extraction(graph, extraction, emb, settings, cache_id):
+def mark(changed, kind, key):
+    if changed is not None:
+        changed.setdefault(kind, set()).add(key)
+
+
+def merge_extraction(graph, extraction, emb, settings, cache_id, changed=None):
+    """Merge one validated extraction into `graph` in place. `changed` ({kind: IDs}), when given,
+    collects every entity, relation, fact and episode row written. Entity vectors must be loaded;
+    relation, fact and episode vectors are not read (new and touched rows get fresh vectors)."""
     mapping, merge_log = {}, []
     endpoints = {f[key] for f in extraction["facts"] for key in ("subject_id", "object_id")}
     supported_history = fact_supported_entity_ids(graph)
@@ -50,6 +58,7 @@ def merge_extraction(graph, extraction, emb, settings, cache_id):
         target["source_turn_ids"] = sorted(set(target["source_turn_ids"] + row["source_turn_ids"]))
         target["source_cache_ids"] = sorted(set(target["source_cache_ids"] + [cache_id]))
         mapping[row["id"]] = target["id"]
+        mark(changed, "entity", target["id"])
         exact_entities[normalize(row["name"])] = target
         merge_log.append({"local_id": row["id"], "name": row["name"], "canonical_id": target["id"],
                           "canonical_name": target["name"], "similarity": score, "exact": exact is not None})
@@ -61,11 +70,12 @@ def merge_extraction(graph, extraction, emb, settings, cache_id):
         target["source_turn_ids"] = sorted(set(target.get("source_turn_ids", []) + row["source_turn_ids"]))
         target["source_cache_ids"] = sorted(set(target.get("source_cache_ids", []) + [cache_id]))
         mapping[row["id"]] = target["id"]
+        mark(changed, "entity", target["id"])
         merge_log.append({"local_id": row["id"], "name": row["name"], "canonical_id": target["id"],
                           "canonical_name": target["name"], "similarity": 1.0, "exact": True,
                           "historical_reference": True})
 
-    merge_fact_relations(graph, extraction["facts"], mapping, emb, settings, cache_id)
+    merge_fact_relations(graph, extraction["facts"], mapping, emb, settings, cache_id, changed=changed)
     episode_ids = []
     for row in extraction["episodes"]:
         eid = stable_id("episode", cache_id, row["id"])
@@ -76,10 +86,11 @@ def merge_extraction(graph, extraction, emb, settings, cache_id):
         graph["episode"][eid] = {**row, "id": eid, "bindings": list(bindings.values()),
                                 "cache_id": cache_id, "fallback": False}
         episode_ids.append(eid)
+        mark(changed, "episode", eid)
     return mapping, episode_ids, merge_log
 
 
-def merge_fact_relations(graph, facts, mapping, emb, settings, cache_id, policy="exact"):
+def merge_fact_relations(graph, facts, mapping, emb, settings, cache_id, policy="exact", changed=None):
     """Shared production relation path; alternate policies support controlled ablation.
 
     atom: exact names, then cosine with no semantic gate (our ATOM-style adaptation).
@@ -114,6 +125,7 @@ def merge_fact_relations(graph, facts, mapping, emb, settings, cache_id, policy=
             match = {"id": rid, "name": name, "vector": vector.tolist(),
                      "semantic_operators": list(modes) if modes is not None else None}
             graph["relation"][rid] = match
+            mark(changed, "relation", rid)
             if policy != "exact":
                 index.upsert([(rid, vector)])
         exact_relations[(normalize(name), modes)] = match
@@ -131,9 +143,11 @@ def merge_fact_relations(graph, facts, mapping, emb, settings, cache_id, policy=
             text += " [semantic scope, outer to inner: " + " > ".join(modes) + "]"
         item = graph["fact"].setdefault(fid, {"id": fid, "subject_id": s, "object_id": o,
             "relation_id": relation["id"], "predicate": relation["name"], "text": text,
-            "valid_time": fact["valid_time"], "evidence": [], "vector": relation["vector"],
+            # Placeholder only: every touched fact receives its sentence vector below.
+            "valid_time": fact["valid_time"], "evidence": [], "vector": relation.get("vector"),
             "semantic_operators": list(modes) if modes is not None else None})
         touched_facts[fid] = item
+        mark(changed, "fact", fid)
         evidence = {**fact["evidence"], "assertion_type": fact.get("assertion_type", "asserted"),
                     "extraction_cache_id": cache_id, "original_predicate": fact["predicate"],
                     "semantic_operators": list(modes) if modes is not None else None}

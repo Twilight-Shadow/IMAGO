@@ -21,6 +21,7 @@ from dataclasses import replace
 from pathlib import Path
 from .web_memory import Repository, dump, read_json, stamp
 from .sessions import backend_session_id, save_job_snapshot
+from .model_registry import resolve, resolve_for_memory
 
 
 def turn_view(snippet, graph, cached_images=()):
@@ -197,8 +198,10 @@ class Session:
         # QA always uses factual retrieval plus ECHO; replay and commits (construction) never run ECHO.
         settings = replace(settings, echo_enabled=echo)
         self.scenario, self.settings = scenario, settings
+        self.root, self.directory, self.gateways = repo.root, directory, {}
+        # The text-embedding space always comes from llm.json; only the chat model is selectable.
         config = repo.root / "llm.json"
-        gateway = Gateway(config, store, settings.enable_thinking)
+        gateway = self._gateway(resolve_for_memory(repo.root, directory))
         self.encoder = TextEmbedding(config, store, settings.text_embedding_model, settings.text_embedding_dim)
         check_text_space(store, self.encoder)
         clip = Shared(models.clip, models.lock, store)
@@ -206,12 +209,61 @@ class Session:
         images = ImageManager(store, gateway, emb, Shared(models.sam(settings), models.lock), settings)
         for descriptor in store.all("image"):
             store.put("image_cache", descriptor["id"], descriptor)
-        retriever = Retriever(store, gateway, emb, images, settings, models.echo.bind(clip) if echo else None)
+        self.warm_failed = None
+        background = None
+        if echo:
+            background = models.echo.bind(clip)
+            background.max_turns = settings.echo_max_turns
+        retriever = Retriever(store, gateway, emb, images, settings, background)
+        self.images = images
         self.memory = MemorySystem(store, gateway, emb, images, retriever, settings)
+
+    def _gateway(self, config):
+        """One gateway per model configuration; an edited model file gets a fresh one."""
+        from .llm import Gateway
+        cached = self.gateways.get(config["id"])
+        if cached and cached[0] == config:
+            return cached[1]
+        if cached:
+            with contextlib.suppress(Exception):
+                cached[1].client.close()
+        gateway = Gateway(config, self.store, self.settings.enable_thinking)
+        self.gateways[config["id"]] = (config, gateway)
+        return gateway
+
+    def use_model(self, model_id=None):
+        """Planner, reader, image descriptions and extraction of this memory use the given chat model,
+        or the memory's own when none is named. Returns the model ID in use."""
+        config = resolve(self.root, model_id) if model_id else resolve_for_memory(self.root, self.directory)
+        gateway = self._gateway(config)
+        self.memory.gateway = self.memory.retriever.gateway = self.images.gateway = gateway
+        return config["id"]
+
+    def warm(self):
+        """Bring retrieval views up to the store's revision before the next question needs them.
+
+        After a background commit the next question would otherwise rebuild the graph delta, matcher,
+        PPR table and ECHO index itself. Returns True when anything was rebuilt.
+        """
+        retriever, revision = self.memory.retriever, self.store.revision
+        if (retriever._graph is not None and retriever._revision == revision) or self.warm_failed == revision:
+            return False
+        try:
+            graph = retriever.graph()
+            retriever.fact_table(graph)
+            if retriever.echo is not None:
+                retriever.echo.index(self.store, graph)
+        except Exception:
+            self.warm_failed = revision          # retried at the next revision or by the next question
+            raise
+        return True
 
     def close(self):
         with contextlib.suppress(Exception):
             self.encoder.client.close()
+        for _, gateway in self.gateways.values():
+            with contextlib.suppress(Exception):
+                gateway.client.close()
         with contextlib.suppress(Exception):
             self.store.db.close()
 
@@ -310,6 +362,7 @@ class Updater(threading.Thread):
                     if identifier not in self.sessions:
                         self.sessions[identifier] = Session(self.repo, identifier, self.models, echo=False)
                     store = self.sessions[identifier].store
+                    self.sessions[identifier].use_model()   # background commits follow the memory's model
                     pending = set(store.meta("pending", []))
                     turns = [store.get("turn", tid) for tid in batch["turn_ids"] if tid in pending]
                     if turns:
@@ -409,6 +462,7 @@ def run(repo, job, models, sessions, updater, locks):
                     stale.close()
                 session = Session(repo, identifier, models, echo=False)
                 try:
+                    session.use_model()
                     turns = read_json(directory / "turns.json")
                     store = session.store
                     progress(phase="Replaying chat history", total=len(turns), completed=len(store.all("turn")))
@@ -425,6 +479,7 @@ def run(repo, job, models, sessions, updater, locks):
             else:
                 if identifier not in sessions:
                     sessions[identifier] = Session(repo, identifier, models, echo=True)
+                progress(model=sessions[identifier].use_model(job.get("model")))
                 ask(job, sessions[identifier], updater, identifier, progress)
             repo.update_info(identifier, status="ready")
             progress(status="completed", phase="Complete", finished_at=stamp())
@@ -485,11 +540,21 @@ def serve(root, home):
             process_search_requests(repo, models)
         except Exception as error:
             print(f"search request failed outside its handler: {error}", flush=True)
-        for job in queued(repo):
+        jobs = queued(repo)
+        for job in jobs:
             try:
                 run(repo, job, models, sessions, updater, locks)
             except Exception as error:          # a broken job must not stop the service
                 print(f"job {job['id']} failed outside its handler: {error}", flush=True)
+        if not jobs:
+            # Idle: rebuild retrieval views that a background commit made stale (one memory per pass).
+            # Read-only work on this thread's own sessions, so no writer lock is taken.
+            for identifier, session in list(sessions.items()):
+                try:
+                    if session.warm():
+                        break
+                except Exception as error:
+                    print(f"warming {identifier} failed: {error}", flush=True)
         time.sleep(0.3)
 
 

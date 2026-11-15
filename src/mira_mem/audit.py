@@ -6,12 +6,17 @@ from .context import message_text
 from .invariants import fact_support_errors, fact_supported_entity_ids
 
 
-QA_CONTEXT_VERSIONS = {None, "retrieved-sources-only-v1", "session-cache-v2"}
+# Context layouts a stored trace may carry. The session-cache layouts differ in whether the current
+# message's images are labelled QUESTION IMAGE; the timeline layout merges retrieved and ECHO
+# interactions into one dated timeline with the same session cache.
+SESSION_CACHE_VERSIONS = {"session-cache-v2", "session-cache-v3-question-image", "timeline-v1"}
+TIMELINE_VERSIONS = {"timeline-v1"}
+QA_CONTEXT_VERSIONS = {None, "retrieved-sources-only-v1"} | SESSION_CACHE_VERSIONS
 
 
 def session_cache_errors(trace, current, turns):
-    """Validate the v2 cache against original turns, independently of packet construction."""
-    if trace.get("qa_context_version") != "session-cache-v2":
+    """Validate the session cache against original turns, independently of packet construction."""
+    if trace.get("qa_context_version") not in SESSION_CACHE_VERSIONS:
         return []
     errors = []
     session = current.get("session_id")
@@ -87,7 +92,8 @@ def audit_store(store):
     errors = []
     turns = {t["id"]: t for t in store.all("turn")}
     traces = store.all("trace")
-    graph = store.graph()
+    # Integrity checks never read embeddings; skip decoding them.
+    graph = store.graph(without_vectors=("entity", "relation", "fact", "episode"))
     errors.extend(fact_support_errors(graph))
     for trace in traces:
         current = turns[trace["id"]]
@@ -129,7 +135,7 @@ def audit_store(store):
                 if original[lo:hi] != m["text"]:
                     errors.append({"kind": "modified_snippet", "turn": current["id"]})
         context_version = trace.get("qa_context_version")
-        if context_version is None:  # Historic traces used unconditional cache injection.
+        if context_version is None:  # No recorded layout: every pending interaction was injected.
             for pid in trace["pending_turn_ids"]:
                 if turns[pid]["user"] not in trace["qa_context"] or turns[pid]["assistant"] not in trace["qa_context"]:
                     errors.append({"kind": "missing_pending_qa", "turn": current["id"], "pending": pid})

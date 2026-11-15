@@ -68,7 +68,7 @@ def main():
     from .embedding import LongCLIP
     from .text_embedding import TextEmbedding, SplitEmbedding
     from .migration import check_text_space, reindex
-    from .vision import SAM3, ImageManager
+    from .vision import LazySAM3, ImageManager
     from .retrieval import Retriever
     from .pipeline import MemorySystem
     from .matching import MATCHER_VERSION
@@ -105,7 +105,8 @@ def main():
         text_encoder.client.close()
         return
     check_text_space(store, text_encoder or emb)
-    sam = SAM3(root / "models/SAM3/sam3.pt", settings)
+    # Loaded on first use: answering and evaluation never segment, so they skip the SAM3 weights.
+    sam = LazySAM3(root / "models/SAM3/sam3.pt", settings)
     images = ImageManager(store, gateway, emb, sam, settings)
     # Reconcile graph descriptors after any interruption following atomic publish.
     for descriptor in store.all("image"):
@@ -123,6 +124,7 @@ def main():
             echo_encoder = echo_clip.image
         echo = EchoBackground(echo_model if echo_model.is_absolute() else root / echo_model,
                               echo_clip, image_encoder=echo_encoder)
+        echo.max_turns = settings.echo_max_turns
         store.set_meta("runtime", {**store.meta("runtime", {}), "echo_model": echo.version})
     retriever = Retriever(store, gateway, emb, images, settings, echo)
     memory = MemorySystem(store, gateway, emb, images, retriever, settings)

@@ -15,9 +15,15 @@ class Settings:
     dedup_iou: float = 0.90
     containment: float = 0.90
     parent_area_ratio: float = 1.10
-    fact_k: int = 10
-    visual_k: int = 10
+    # Retrieval top-k values: matched query-graph hypotheses (also the entity-similarity fallback
+    # when matching finds nothing), PPR facts, distinct images, and ECHO background turns.
+    fact_k: int = 5
+    visual_k: int = 5
     match_k: int = 5
+    echo_max_turns: int = 5
+    # Planner-requested time focus multiplies PPR transitions by exp(+/- recency_weight * position),
+    # position being an edge's time within the span of the dialogue (0 = first session, 1 = last).
+    recency_weight: float = 2.0
     match_tau: float = 0.2
     # Legacy settings accepted for existing stores; native exact HSGM ignores both.
     match_candidates: int | None = None
@@ -46,7 +52,11 @@ class Settings:
         return asdict(self)
 
     def construction(self):
-        retrieval = {"echo_enabled", "match_tau", "ppr_prov_weight"}
+        # Retrieval-time parameters may change for an existing memory (for example re-answering a
+        # frozen benchmark memory with other top-k values); they never alter its stored graph.
+        retrieval = {"echo_enabled", "match_tau", "ppr_prov_weight", "fact_k", "visual_k", "match_k",
+                     "echo_max_turns", "match_candidates", "match_node_budget",
+                     "recency_weight"}
         return {k: v for k, v in asdict(self).items() if k not in retrieval}
 
 

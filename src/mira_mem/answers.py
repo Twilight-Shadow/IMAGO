@@ -3,7 +3,9 @@ import contextlib
 import json
 import re
 
-ANSWER_PROTOCOL = "answer-line-v1"
+# The Reader writes Evidence and Reasoning before its final Answer line; image IDs it shortened
+# are written in their full shown form.
+ANSWER_PROTOCOL = "answer-line-v2"
 CHAT_PROTOCOL = "conversation-v1"           # the whole reply is the answer (CHAT_READER)
 CONSOLE_PROTOCOL = "conversation-evidence-v1"  # MIRA console only; assistant history stores answer
 
@@ -12,7 +14,7 @@ def parse_answer(raw):
     # Accept plain or Markdown-bold field labels, but never search mid-sentence.
     # A leading "The" is a common model slip ("The Answer: ...").
     pattern = r"^[ \t]*(?:\*\*)?(?:The[ \t]+)?Answer(?:\*\*)?[ \t]*:(?:\*\*)?[ \t]*(.*?)[ \t]*$"
-    matches = re.findall(pattern, raw, flags=re.MULTILINE | re.IGNORECASE)
+    matches = list(re.finditer(pattern, raw, flags=re.MULTILINE | re.IGNORECASE))
     stripped = raw.strip()
     # The evaluation protocol also accepts a bare "Not mentioned." without the field label.
     if not matches and stripped.lower().rstrip(".") == "not mentioned" and len(stripped) <= 32:
@@ -20,9 +22,18 @@ def parse_answer(raw):
     # Some providers repeat or revise the explicit field after their explanation.
     # The last field is the model's final answer, including a changed decision.
     # Do not ask another model to adjudicate, or merge contradictory fields.
-    if not matches or not matches[-1].strip():
+    if not matches:
         raise ValueError("Reader must emit a nonempty final Answer: line")
-    return matches[-1].strip()
+    value = matches[-1].group(1).strip()
+    if not value:
+        # "Answer:" alone on its line, with the value on the next nonempty line, unless that line
+        # opens another field (an empty answer followed by "Explanation: ..." stays an error).
+        value = next((line.strip() for line in raw[matches[-1].end():].splitlines() if line.strip()), "")
+        if re.match(r"\**\s*(?:explanation|evidence|reasoning)\s*\**\s*:", value, re.IGNORECASE):
+            value = ""
+    if not value:
+        raise ValueError("Reader must emit a nonempty final Answer: line")
+    return value
 
 
 def parse_console_reply(raw, presented_ids):
@@ -95,6 +106,23 @@ def cited_image_ids(answer, image_ids):
             if match and match.start() < first.get(iid, len(answer) + 1):
                 first[iid] = match.start()
     return sorted(first, key=first.get)
+
+
+def expand_image_ids(answer, image_ids):
+    """Write image IDs the answer shortened (IMG_007 for D11:IMG_007) in the full form the Reader was shown.
+
+    Only a suffix that exactly one shown image has is expanded, and only where it is not already
+    part of a longer ID. Returns the answer unchanged when nothing qualifies.
+    """
+    tails = {}
+    for iid in image_ids:
+        if ":" in iid:
+            tails.setdefault(iid.rsplit(":", 1)[1].casefold(), []).append(iid)
+    unique = {tail: ids[0] for tail, ids in tails.items() if len(ids) == 1}
+    if not unique:
+        return answer
+    pattern = r"(?<![\w:])(" + "|".join(re.escape(t) for t in sorted(unique, key=len, reverse=True)) + r")(?![\w:])"
+    return re.sub(pattern, lambda m: unique[m.group(1).casefold()], answer, flags=re.IGNORECASE)
 
 
 class AnswerPreview:

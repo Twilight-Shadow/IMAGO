@@ -15,7 +15,31 @@ export function createImportTimeline(random: () => number = Math.random): Import
   });
 }
 
-/** Labels, checkmarks and bar use one phase; server readiness only gates completion. */
+/** How fast a stage that waits for the server slows down: every WAIT_MS it covers 63% of what is left of it. */
+const WAIT_MS = 7000;
+
+/** After a wait the clock runs this many times faster until it is level with real time again. */
+const CATCH_UP = 3;
+
+/** Advance the presentation clock by dt milliseconds; real is the time since the import began. Time runs
+ * normally through a stage whose work is done (finished[i]). A stage still waiting for the server never runs to
+ * its end and stops there: its clock nears the end ever more slowly. The wait has shown that stage for longer
+ * than planned, so once the work is done the clock catches up instead of playing the rest at normal speed. */
+export function advanceImportClock(clock: number, dt: number, real: number, timeline: ImportStageTiming[], finished: boolean[]): number {
+  let left = Math.max(0, dt);
+  for (const [index, stage] of timeline.entries()) {
+    if (left <= 0) break;
+    if (clock >= stage.end) continue;
+    if (!finished[index]) return stage.end - (stage.end - clock) * Math.exp(-left / WAIT_MS);
+    const speed = clock + 30 < real ? CATCH_UP : 1;
+    const step = Math.min(left * speed, stage.end - clock);
+    clock = step === left * speed ? clock + step : stage.end;
+    left -= step / speed;
+  }
+  return clock;
+}
+
+/** Labels, checkmarks and bar use one phase, read from the presentation clock (elapsed). */
 export function importProgress(elapsed: number, timeline: ImportStageTiming[], preparationComplete: boolean) {
   const finalPhase = IMPORT_STAGES.length - 1;
   if (!timeline.length) return { phase: 0, percent: 0, visualPercent: 0, completedStages: 0, ready: false, statusText: IMPORT_STAGES[0] };

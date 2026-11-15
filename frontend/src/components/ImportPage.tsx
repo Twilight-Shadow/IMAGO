@@ -4,7 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { jobRunning, memoryGet, memoryPost, type SavedMemory } from "@/lib/memory-api";
 import { baselineGet, type BaselineMemory } from "@/lib/baseline";
 import type { BaselineState } from "@/lib/use-baseline";
-import { createImportTimeline, importProgress, IMPORT_STAGES, type ImportStageTiming } from "@/lib/import-progress";
+import { advanceImportClock, createImportTimeline, importProgress, IMPORT_STAGES, type ImportStageTiming } from "@/lib/import-progress";
+import { useChatModels } from "@/lib/models";
+import { ModelPicker } from "./ModelPicker";
 
 const ARCHIVE_NAME = "Baking_Dessert_Daily_Life_Skill.zip";
 type DemoMemory = { mira: SavedMemory; baselines: Record<string, BaselineMemory> };
@@ -23,14 +25,14 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
   const timeline = useRef<ImportStageTiming[]>([]);
   const [preparationComplete, setPreparationComplete] = useState(false);
   const [error, setError] = useState("");
+  // The imported memory keeps this model for its answers, insights and background updates.
+  const models = useChatModels(null, miraMemory?.model ?? null);
   const run = useRef(0);
   const frame = useRef<number | null>(null);
-  const finishTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cancelDelay = useRef<(() => void) | null>(null);
   useEffect(() => () => {
     ++run.current;
     if (frame.current !== null) cancelAnimationFrame(frame.current);
-    if (finishTimer.current) clearTimeout(finishTimer.current);
     cancelDelay.current?.();
   }, []);
   const methods = Object.entries(baselines);
@@ -52,25 +54,33 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
       if (version !== run.current) return;
       timeline.current = createImportTimeline();
       const duration = timeline.current[timeline.current.length - 1].end;
+      // The first two stages are presentation only. The third lasts until the server has imported the history,
+      // the fourth until the memory is ready for chat.
+      const finished = IMPORT_STAGES.map((_, index) => index < 2);
       const started = performance.now();
-      const tick = (now: number) => {
-        if (version !== run.current) return;
-        const nextElapsed = Math.max(0, now - started);
-        setElapsed(nextElapsed);
-        frame.current = nextElapsed < duration ? requestAnimationFrame(tick) : null;
-      };
-      frame.current = requestAnimationFrame(tick);
+      let clock = 0, last = started;
       const animation = new Promise<void>((resolve) => {
         cancelDelay.current = resolve;
-        finishTimer.current = setTimeout(resolve, duration);
+        const tick = (now: number) => {
+          if (version !== run.current) return;
+          clock = advanceImportClock(clock, now - last, now - started, timeline.current, finished); last = now;
+          setElapsed(clock);
+          if (clock < duration) frame.current = requestAnimationFrame(tick);
+          else { frame.current = null; resolve(); }
+        };
+        frame.current = requestAnimationFrame(tick);
       });
       // Start opening on the server immediately, in parallel with the presentation.
       const openMemory = async () => {
-        const demo = await memoryPost<DemoMemory>({ op: "demo-open", archive_name: ARCHIVE_NAME });
+        // The model services load while the server copies the history, not after it.
+        void memoryGet("service").catch(() => {});
+        methods.forEach(([, baseline]) => void baselineGet(baseline.method, "service").catch(() => {}));
+        const demo = await memoryPost<DemoMemory>({ op: "demo-open", archive_name: ARCHIVE_NAME, model: models.selected });
         if (version !== run.current) return;
         if (!demo.mira || !demo.baselines || methods.some(([, baseline]) => !demo.baselines[baseline.method])) {
           throw new Error("The current memory is not ready for every method. Please try again.");
         }
+        finished[2] = true;
         // Start worker preparation and page-data loading together; neither waits
         // for the other or for a later animation stage.
         const waitForService = async (read: () => Promise<{ status: string; error?: string }>) => {
@@ -93,17 +103,16 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
         ]);
         const failure = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
         if (failure) throw failure.reason;
-        if (version === run.current) setPreparationComplete(true);
+        if (version === run.current) { finished[3] = true; setPreparationComplete(true); }
       };
       await Promise.all([openMemory(), animation]);
-      if (version === run.current) setElapsed(Math.max(duration, performance.now() - started));
+      if (version === run.current) setElapsed(duration);
     } catch (e) {
       if (version === run.current) setError(e instanceof Error ? e.message : "The current memory could not be opened. Please try again.");
     } finally {
       if (version === run.current) {
         if (frame.current !== null) cancelAnimationFrame(frame.current);
         frame.current = null;
-        if (finishTimer.current) clearTimeout(finishTimer.current);
         cancelDelay.current?.(); cancelDelay.current = null;
         inFlight.current = false; setBusy(false); ++run.current;
       }
@@ -111,9 +120,9 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
   }
 
   return <div className="mx-auto w-full max-w-[760px] px-6 py-10 md:py-14">
-    <h2 className="text-[28px] font-semibold tracking-[-0.035em] text-[#27272A]">Import your local memory</h2>
+    <h2 className="text-[28px] font-semibold tracking-[-0.035em] text-[#27272A]">Import your chat history</h2>
 
-    <section aria-label="Import chat history" className="mt-8 overflow-hidden rounded-2xl border border-paper-line bg-paper-card shadow-[0_3px_20px_rgba(45,35,20,0.025)]">
+    <section aria-label="Import chat history" className="mt-8 rounded-2xl border border-paper-line bg-paper-card shadow-[0_3px_20px_rgba(45,35,20,0.025)]">
       <div className="border-b border-paper-line px-6 py-4">
         <h3 className="text-[14px] font-semibold text-[#27272A]">Import chat history</h3>
       </div>
@@ -124,18 +133,19 @@ export function ImportPage({ miraMemory, opening, onSelectMira, baselines }: {
           <span className="flex h-11 w-11 items-center justify-center rounded-xl border border-paper-line bg-white text-[#71717A]">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="h-5 w-5" aria-hidden><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z" /><path d="M14 3v5h5M12 11v6m-3-3 3-3 3 3" /></svg>
           </span>
-          <span className="mt-4 break-all text-[13px] font-medium text-[#3F3F46]">{file ? "File selected" : "Choose a file"}</span>
-          <span className="mt-1.5 text-[12px] text-[#71717A]">{file ? file.name : "Drop a file here, or browse your files"}</span>
+          <span className="mt-4 text-[13px] font-medium text-[#3F3F46]">{file ? "File selected" : "Choose a file"}</span>
+          <span className="mt-1.5 max-w-full text-[12px] text-[#71717A] [overflow-wrap:anywhere]">{file ? file.name : "Drop a file here, or browse your files"}</span>
           <input type="file" className="sr-only" aria-label="Chat history file" disabled={locked} onChange={(e) => { choose(e.target.files?.[0] ?? null); e.target.value = ""; }} />
         </label>
-        {!ready && <div className="mt-5 flex justify-end">
-          <button type="button" disabled={!file || locked} onClick={() => void importFile()}
-            className="rounded-lg bg-[#18181B] px-4 py-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#3F3F46] disabled:opacity-35">
+        {!ready && <div className="mt-5 flex flex-wrap items-center justify-between gap-3">
+          <ModelPicker state={models} disabled={locked} placement="down" />
+          <button type="button" disabled={!file || locked || models.current?.status !== "ok"} onClick={() => void importFile()}
+            className="ml-auto rounded-lg bg-[#18181B] px-4 py-2.5 text-[12px] font-medium text-white transition-colors hover:bg-[#3F3F46] disabled:opacity-35">
             {busy ? "Preparing memory…" : "Import chat history"}
           </button>
         </div>}
       </div>
-      {(busy || ready) && <div className="border-t border-paper-line bg-[#F4F4F5] px-6 py-5" aria-label="Demo extraction progress">
+      {(busy || ready) && <div className="rounded-b-[15px] border-t border-paper-line bg-[#F4F4F5] px-6 py-5" aria-label="Demo extraction progress">
         <div className="mb-3 flex items-center justify-between text-[12px]">
           <span role="status" aria-live="polite" className="font-medium text-[#3F3F46]">{statusText}</span>
           <span className="font-mono text-[10px] text-[#A1A1AA]">{progress}%</span>

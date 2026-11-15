@@ -116,7 +116,9 @@ const TITLE = { font: 14 * UI_FONT_SCALE, line: 18 * UI_FONT_SCALE, width: 118 *
 /** A plane's title: its lines, right-aligned just left of the middle of the plane's left edge, and their box. */
 function planeTitle(plane: ScenePlane, t: Transform, link: boolean) {
   const lines: string[] = [], perLine = Math.floor(TITLE.width / (TITLE.font * 0.6));
-  for (const word of (plane.title + (link ? " ↗" : "")).split(" ")) {
+  const words = plane.title.split(" ");
+  if (link) words[words.length - 1] += " ↗";   // the arrow never wraps onto a line of its own
+  for (const word of words) {
     const last = lines[lines.length - 1];
     if (last && (last + " " + word).length <= perLine) lines[lines.length - 1] = last + " " + word;
     else lines.push(word);
@@ -441,7 +443,7 @@ export function MemoryGraphCanvas({ scene, memoryId, revision = 0, graph, view =
     const resize = () => {
       const box = element.getBoundingClientRect(), dpr = Math.min(window.devicePixelRatio || 1, 2), old = screen.current, t = transform.current;
       // Hidden tabs report a zero-sized box. Keep the last visible camera and dimensions:
-      // subtracting half that size here used to shift the graph up/left on every return.
+      // subtracting half a zero size here would shift the graph up/left on every return.
       if (box.width <= 0 || box.height <= 0) return;
       screen.current = { width: box.width, height: box.height, dpr };
       if (pendingCamera.current) applyCamera();

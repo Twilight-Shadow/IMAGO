@@ -14,8 +14,10 @@ export function ChatArea({
   onToggleSidebar,
   memoryName, statusText, error, updating,
   agentName = "Mira", allowImages = true, inlineImageIds = false, headerNote, context, suggestion, draftRequest,
-  clearLabel = "Clear",
+  clearLabel = "Clear", modelPicker,
 }: {
+  /** Chat-model menu shown left of the message box */
+  modelPicker?: React.ReactNode;
   context?: React.ReactNode;
   suggestion?: string;
   draftRequest?: { id: number; text: string } | null;
@@ -215,7 +217,7 @@ export function ChatArea({
       </div>
 
       {/* Composer */}
-      <div className="border-t border-paper-line bg-paper-card/80 px-3 py-3 sm:px-5 sm:py-4 lg:px-6">
+      <div className="border-t border-paper-line bg-paper-card/80 px-3 py-3 [container-type:inline-size] sm:px-5 sm:py-4 lg:px-6">
         {error && <p role="alert" className="mb-3 rounded-lg border border-red-300 bg-red-50 px-3 py-2 text-[12px] text-red-800">{error}</p>}
         {uploadError && <p role="alert" className="mb-3 text-[12px] text-red-800">{uploadError}</p>}
         {!!images.length && <div aria-label="Attached images" className="mb-3 flex flex-wrap gap-3">{images.map((image) => <div key={image.id} className="relative w-24 rounded-lg border border-paper-line bg-white p-1.5">
@@ -224,15 +226,18 @@ export function ChatArea({
           <span className="mt-1 block truncate text-[9px] text-[#71717A]" title={image.name}>{image.name}</span>
           <button type="button" disabled={busy || uploading} aria-label={`Remove image ${image.name}`} onClick={() => removeImage(image)} className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#0D0D0D] text-[12px] text-white">×</button>
         </div>)}</div>}
-        <form onSubmit={submit} className="grid grid-cols-[auto_1fr_auto] items-end gap-2 sm:flex sm:flex-wrap">
+        {/* With a model picker the controls fit one row only in a roomy composer; otherwise the message box and
+            Send sit above the image button, the picker and the clear button. */}
+        <form onSubmit={submit} className={`grid items-end gap-2 ${modelPicker ? "grid-cols-[auto_minmax(0,1fr)_auto] roomy:flex" : "grid-cols-[auto_1fr_auto] sm:flex sm:flex-wrap"}`}>
           <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp,image/gif,image/avif" multiple aria-label="Choose images" disabled={busy || uploading} onChange={(e) => void addImages(Array.from(e.target.files ?? []))} className="hidden" />
-          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className="order-2 flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl py-2 sm:order-none border border-paper-line px-3 text-[12px] text-[#5A5F6E] hover:bg-[#F4F4F5] focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg>{uploading ? "Adding…" : "Image"}
+          {allowImages && <button type="button" aria-label="Upload images" title="Upload images" disabled={busy || uploading || images.length >= 8} onClick={() => fileInput.current?.click()} className={`${modelPicker ? "order-3 roomy:order-none" : "order-2 sm:order-none"} flex min-h-12 shrink-0 items-center justify-center gap-2 rounded-xl border border-paper-line px-3 py-2 text-[12px] text-[#5A5F6E] hover:bg-[#F4F4F5] focus-visible:ring-2 focus-visible:ring-signal disabled:opacity-40`}>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" className="h-5 w-5" aria-hidden><rect x="3" y="3" width="18" height="18" rx="3" /><circle cx="8" cy="8" r="1.5" /><path d="m3 17 5-5 4 4 4-6 5 7" /></svg><span className={modelPicker ? "max-[479px]:sr-only" : ""}>{uploading ? "Adding…" : "Image"}</span>
           </button>}
+          {modelPicker && <div className={`order-4 min-w-0 roomy:order-none roomy:shrink-0 ${allowImages ? "" : "col-span-2"}`}>{modelPicker}</div>}
           <label htmlFor={inputId} className="sr-only">
             Message
           </label>
-          <div className="relative order-first col-span-3 flex h-12 min-w-0 flex-1 items-center sm:order-none sm:basis-[260px] rounded-xl border border-paper-line bg-paper-card focus-within:ring-2 focus-within:ring-signal/60">
+          <div className={`relative order-first ${modelPicker ? "col-span-2 roomy:order-none" : "col-span-3 sm:order-none sm:basis-[260px]"} flex h-12 min-w-0 flex-1 items-center rounded-xl border border-paper-line bg-paper-card focus-within:ring-2 focus-within:ring-signal/60`}>
             {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute inset-y-0 left-4 right-16 z-0 flex items-center truncate text-[14px] text-[#A1A1AA]">{ghostSuggestion}</span>}
             {ghostSuggestion && <span aria-hidden className="pointer-events-none absolute right-3 top-1/2 z-20 -translate-y-1/2 rounded border border-[#E4E4E7] bg-white px-1.5 py-0.5 font-mono text-[9px] text-[#A1A1AA]">Tab</span>}
             <input
@@ -252,14 +257,14 @@ export function ChatArea({
             type="button"
             onClick={() => { images.forEach(removeImage); setDraft(""); setUploadError(""); onClear(); }}
             disabled={busy || uploading || (!messages.length && !images.length && !draft)}
-            className="order-3 min-h-12 min-w-0 rounded-xl border border-paper-line bg-[#FFFFFF] px-3 py-2 sm:order-none sm:shrink-0 sm:px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40"
+            className={`${modelPicker ? "order-5 roomy:order-none roomy:shrink-0" : "order-3 sm:order-none sm:shrink-0"} min-h-12 min-w-0 rounded-xl border border-paper-line bg-[#FFFFFF] px-3 py-1.5 sm:px-4 text-[14px] text-[#5A5F6E] transition-colors hover:bg-[#F4F4F5] hover:text-[#23262E] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal disabled:cursor-not-allowed disabled:opacity-40`}
           >
             {clearLabel}
           </button>
           <button
             type="submit"
             disabled={busy || uploading || (!draft.trim() && !images.length)}
-            className="order-4 min-h-12 rounded-xl bg-[#0D0D0D] px-4 py-2 sm:order-none sm:shrink-0 sm:px-5 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40"
+            className={`${modelPicker ? "order-2 roomy:order-none roomy:shrink-0" : "order-4 sm:order-none sm:shrink-0"} min-h-12 rounded-xl bg-[#0D0D0D] px-4 py-2 sm:px-5 text-[14px] font-medium text-white transition-colors hover:bg-[#2F2F2F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-40`}
           >
             Send
           </button>

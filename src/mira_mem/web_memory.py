@@ -169,8 +169,16 @@ def validate_graph(graph):
             raise ValueError("A visual link references a missing entity or region")
 
 
-def load_graph(db):
-    return {kind: {key: json.loads(data) for key, data in db.execute(
+VECTOR_KINDS = ("entity", "relation", "fact", "episode")
+
+
+def load_graph(db, vectors=True):
+    """Graph records by kind. vectors=False drops each row's top-level embedding without decoding
+    it; such rows must not be written back without restoring it."""
+    from .util import loads_without_vector
+    def decoder(kind):
+        return json.loads if vectors or kind not in VECTOR_KINDS else loads_without_vector
+    return {kind: {key: decode(data) for decode in [decoder(kind)] for key, data in db.execute(
         "SELECT id,data FROM records WHERE kind=?", (kind,))} for kind in GRAPH_KINDS}
 
 
@@ -194,7 +202,7 @@ def copy_database(source, target):
                 new.executemany(f"INSERT INTO {table} VALUES ({marks})", rows)
         if not isinstance(meta(new, "scenario"), str):
             raise ValueError("Memory is missing its scenario metadata")
-        validate_graph(load_graph(new))
+        validate_graph(load_graph(new, vectors=False))
         new.commit()
 
 
@@ -437,7 +445,8 @@ class Repository:
         directory = self.directory(identifier)
         with contextlib.closing(connect(directory / "memory.sqlite3")) as db:
             db.execute("BEGIN")
-            graph = load_graph(db)
+            # The view never shows embeddings, and ECHO's topology ignores them.
+            graph = load_graph(db, vectors=False)
             # Reuse ECHO's exact training/inference topology, including its blocked
             # speaker rules. Row order must match Store.all(), including hub ties.
             # Image features are irrelevant to membership and need not be converted.
@@ -464,6 +473,12 @@ class Repository:
         if kind not in (*GRAPH_KINDS, "turn", "web_edit"):
             raise ValueError("Unsupported record type")
         with contextlib.closing(connect(self.directory(identifier) / "memory.sqlite3")) as db:
+            if kind in VECTOR_KINDS:
+                from .util import loads_without_vector
+                row = db.execute("SELECT data FROM records WHERE kind=? AND id=?", (kind, key)).fetchone()
+                if not row:
+                    raise ValueError("Memory record does not exist")
+                return without_vectors(loads_without_vector(row[0]))
             return without_vectors(record(db, kind, key))
 
     def asset_path(self, path, directory):
@@ -539,7 +554,8 @@ class Repository:
             current = meta(db, "revision", 0)
             if revision != current:
                 raise Conflict("Memory changed since you opened this form. Reload it before saving.")
-            graph = load_graph(db)
+            # Embeddings are restored from the stored row (or recomputed for edited text) before writing.
+            graph = load_graph(db, vectors=False)
             from .corrections import fact_value, make_correction
             original_values = {fid: fact_value(fact, graph["entity"]) for fid, fact in graph["fact"].items()}
             changes, texts, removed, endpoint_moves = {}, {}, set(), []
@@ -778,6 +794,9 @@ class Repository:
                     db.execute("DELETE FROM records WHERE kind=? AND id=?", (record_kind, record_id))
                 for (record_kind, record_id), before in changes.items():
                     after = graph[record_kind][record_id]
+                    # Rows were loaded without embeddings: keep the stored one unless it was recomputed.
+                    if record_kind in VECTOR_KINDS and "vector" not in after and before and "vector" in before:
+                        after["vector"] = before["vector"]
                     put(db, record_kind, after, revision)
                     if record_kind == "image":
                         put(db, "image_cache", after, revision)
@@ -808,10 +827,32 @@ class Repository:
                 dump(path, job)
         return job
 
-    def start_job(self, identifier, action, question=None, day=None, images=(), session_id=None):
+    def models(self, identifier=None):
+        """The configured chat models (read afresh, so added or removed files appear) and, for a memory, its
+        selection."""
+        from .model_registry import DEFAULT_ID, DIRECTORY, available, memory_model
+        models, selected = available(self.root), None
+        if identifier:
+            # A memory whose model file was removed or broken answers with the default one; show that.
+            selected = memory_model(self.directory(identifier))
+            if not any(model["id"] == selected and model["status"] == "ok" for model in models):
+                selected = DEFAULT_ID
+        return {"models": models, "default": DEFAULT_ID, "directory": DIRECTORY, "selected": selected}
+
+    def select_model(self, identifier, model_id):
+        from .model_registry import resolve
+        directory = self.directory(identifier)
+        model_id = resolve(self.root, model_id)["id"]
+        self.update_info(identifier, model=model_id)
+        return self.models(identifier)
+
+    def start_job(self, identifier, action, question=None, day=None, images=(), session_id=None, model=None):
         if action not in ("replay", "ask"):
             raise ValueError("Unsupported job")
         directory = self.directory(identifier)
+        if model is not None:
+            from .model_registry import resolve
+            model = resolve(self.root, model)["id"]   # fail now, not in the worker, for a removed model
         if action == "replay" and not (directory / "turns.json").exists():
             raise ValueError("This memory has no imported chat history to replay")
         if action == "ask" and not isinstance(question, str):
@@ -839,6 +880,8 @@ class Repository:
                    "started_at": stamp(), "question": question, "date": day, "images": []}
             if session_id is not None:
                 job["session_id"] = session_id
+            if model is not None:
+                job["model"] = model
             # Chat images become part of the memory directory, like replayed history images.
             for upload in images:
                 source = Path(upload["path"]).resolve()
@@ -908,7 +951,17 @@ def main():
                 if str(request.get("archive_name", "")).casefold() != ARCHIVE_NAME.casefold():
                     raise ValueError("Select the prepared Baking demo ZIP")
             from .demo import open_demo
-            result = open_demo(root) if op == "demo-open" else demo_memories(root)
+            if op == "demo-open":
+                model = request.get("model")
+                if model is not None:
+                    from .model_registry import resolve
+                    model = resolve(root, model)["id"]      # checked before any copy is made
+                result = open_demo(root)
+                if model is not None:
+                    repo.update_info(result["mira"]["id"], model=model)
+                    result["mira"]["model"] = model
+            else:
+                result = demo_memories(root)
         elif op == "sessions":
             result = repo.sessions(identifier)
         elif op == "session-history":
@@ -972,12 +1025,17 @@ def main():
             result = readiness(repo, identifier, repo.service())
         elif op == "info":
             result = repo.info(identifier)
+        elif op == "models":
+            result = repo.models(identifier or None)
+        elif op == "model-select":
+            result = repo.select_model(identifier, request.get("model"))
         elif op in ("replay", "ask"):
             images = request.get("images") or []
             for upload in images:
                 if not Path(upload["path"]).resolve().is_relative_to(repo.home / "incoming"):
                     raise ValueError("Invalid upload location")
-            result = repo.start_job(identifier, op, request.get("question"), request.get("date"), images, request.get("session_id"))
+            result = repo.start_job(identifier, op, request.get("question"), request.get("date"), images, request.get("session_id"),
+                                    request.get("model") or None)
         else:
             raise ValueError("Unsupported memory operation")
         print(encode({"ok": True, "data": result}))

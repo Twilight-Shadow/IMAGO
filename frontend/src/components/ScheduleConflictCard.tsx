@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { DatePicker, isIsoDate } from "@/components/DatePicker";
 import type { MiraInsightsState, ScheduleConflict } from "@/lib/use-mira-insights";
 
 export function ScheduleConflictCard({ update, insights, locked }: {
@@ -11,8 +12,7 @@ export function ScheduleConflictCard({ update, insights, locked }: {
   const tasks = (insights.data?.schedules ?? []).filter((item) => update.affectedIds.includes(item.id) && item.status === "open");
   const saving = insights.updatingScheduleConflict === update.id;
   const selected = update.options.find((option) => option.id === choice);
-  const validDate = /^\d{4}-\d{2}-\d{2}$/.test(date) && !Number.isNaN(Date.parse(date + "T00:00:00Z"))
-    && new Date(date + "T00:00:00Z").toISOString().slice(0, 10) === date;
+  const validDate = isIsoDate(date);
   const valid = !!selected && (!selected.requiresDate || validDate);
   return <article className="min-w-0 rounded-2xl border border-paper-line bg-paper-card px-4 py-5 sm:px-5">
     <h4 className="text-[13px] font-medium text-[#3F3F46]">{update.title}</h4>
@@ -26,10 +26,9 @@ export function ScheduleConflictCard({ update, insights, locked }: {
       <span aria-hidden className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${choice === option.id ? "border-[#18181B]" : "border-[#D4D4D8]"}`}>{choice === option.id && <span className="h-1.5 w-1.5 rounded-full bg-[#18181B]" />}</span>
       <span className="min-w-0 break-words">{option.label}</span>
     </button>)}</div>
-    {selected?.requiresDate && <label className="mt-3 block text-[11px] text-[#71717A]">New date{update.anchorTitle ? ` for ${update.anchorTitle}` : ""}
-      <input type="date" value={date} disabled={locked} onChange={(event) => setDate(event.target.value)}
-        className="mt-1.5 block min-w-0 w-full max-w-xs rounded-lg border border-[#D4D4D8] bg-white px-3 py-2 text-[12px] text-[#3F3F46]" />
-    </label>}
+    {selected?.requiresDate && <div className="mt-3 block text-[11px] text-[#71717A]">New date{update.anchorTitle ? ` for ${update.anchorTitle}` : ""}
+      <DatePicker value={date} disabled={locked} onChange={setDate} initialMonth={update.anchorDate} />
+    </div>}
     <button type="button" disabled={locked || !valid} onClick={() => void insights.resolveScheduleConflict(update, choice, selected?.requiresDate ? date : undefined)}
       className="mt-4 rounded-lg bg-[#18181B] px-3 py-2 text-[11px] font-medium text-white hover:bg-[#3F3F46] disabled:opacity-40">
       {saving ? "Applying…" : "Apply to schedule"}

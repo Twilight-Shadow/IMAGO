@@ -23,7 +23,8 @@ for (const file of ["next.config.ts", "postcss.config.mjs", "tailwind.config.ts"
 const appVersion = fingerprint.digest("hex").slice(0, 16);
 
 const nextConfig: NextConfig = {
-  allowedDevOrigins: ["http://10.130.141.54:3100"],
+  // Origins other than localhost that may load the dev server, comma-separated in MIRA_DEV_ORIGINS.
+  allowedDevOrigins: (process.env.MIRA_DEV_ORIGINS ?? "").split(",").map((origin) => origin.trim()).filter(Boolean),
   env: { NEXT_PUBLIC_APP_VERSION: appVersion },
   generateBuildId: async () => appVersion,
 };

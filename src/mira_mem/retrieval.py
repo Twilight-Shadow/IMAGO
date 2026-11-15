@@ -8,7 +8,7 @@ import numpy as np
 from .prompts import PLANNER
 from .context import planner_parts, provenance_context, message_text, echo_context, session_pending
 from .matching import NativeMatcher
-from .ppr import FactTable, query_guided_ppr
+from .ppr import FactTable, query_guided_ppr, TIME_FOCUS
 from .plan_repair import simplify_plan
 from .util import normalize, stable_id
 from .vision import image_view
@@ -16,7 +16,16 @@ from .index import CosineIndex
 from .visual_retrieval import retrieve_visual
 from .speakers import dialogue_message
 
-RETRIEVAL_VERSION = "both-raw-factual-background-query-v7"
+RETRIEVAL_VERSION = "timeline-recency-zfusion-v11"
+
+
+def plan_texts(plan, current):
+    """Texts retrieval will embed for this plan: vertices, edges, relevance and visual-context queries."""
+    texts = [current.get("user"), plan.get("need"), plan.get("query")]
+    texts += [v.get("text") for v in plan.get("vertices", [])]
+    texts += [e.get("text") for e in plan.get("hyperedges", [])]
+    texts += [item.get("text_query") for item in plan.get("visual_items", [])]
+    return list(dict.fromkeys(t for t in texts if isinstance(t, str) and t.strip()))
 
 
 def validate_plan(raw, question, image_ids=()):
@@ -148,8 +157,13 @@ def validate_plan(raw, question, image_ids=()):
         cleaned.append({"id": item["id"], "text_query": text,
                         "visual_queries": list(dict.fromkeys(descriptions)),
                         "query_image_ids": list(dict.fromkeys(attached))})
+    # Soft temporal preference for fact ranking; an unknown value means none (never a retry).
+    focus = raw.get("time_focus")
+    focus = focus.strip().lower() if isinstance(focus, str) else None
+    if focus not in TIME_FOCUS:
+        focus = None
     return {**raw, "query": question, "background_query": background_query.strip(),
-            "route": "both", "time_window": window,
+            "route": "both", "time_window": window, "time_focus": focus,
             "vertices": [{"id": v["id"], "text": v["text"]} for v in vertices],
             "visual_queries": visuals, "visual_items": cleaned,
             "discarded_query_image_bindings": discarded_bindings}
@@ -262,7 +276,8 @@ class Retriever:
         """Always retrieve facts; also run ECHO when answering with a trained model.
 
         The planner supplies a shared query graph and a dedicated background query.
-        Factual PPR uses the original user text. An empty community never suppresses factual recall.
+        Factual PPR ranks by the user text together with the planner's `need`, seeded by the
+        matched entities. An empty community never suppresses factual recall.
         Construction continues to use factual evidence only.
         """
         start = time.perf_counter()
@@ -273,34 +288,40 @@ class Retriever:
         plan, planner_attempts = self._plan(current, planner_input)
         planning_seconds = time.perf_counter() - start
         graph = self.graph()
+        # Every text this plan needs embedded, in one batched call; later lookups hit the cache.
+        self.emb.text(plan_texts(plan, current))
         plan, hypergraph_repair = simplify_plan(plan, graph["entity"], graph["episode"], self.emb)
         match = self.matcher.match(plan, self.emb, self.settings)
-        echo = None
-        if answering and self.settings.echo_enabled:
-            echo = self.echo.search(self.store, graph, match, current,
-                                    background_query=plan["background_query"])
-        route = "both" if echo and echo["status"] == "ok" else "fact"
         provenance = {}
         def cite(tid, reason):
             provenance.setdefault(tid, [])
             if reason not in provenance[tid]:
                 provenance[tid].append(reason)
-        # Image-only queries have no textual relevance signal; preserve graph/visual recall.
-        query_vec = (self.emb.text([current["user"]])[0] if current["user"].strip()
-                     else np.zeros(self.emb.dim, dtype=np.float32))
+        # Fact relevance combines the user's words with the planner's statement of what the answer
+        # needs: a question such as "What is shown in the provided image?" carries no content alone.
+        relevance_texts = [t for t in (current["user"], plan.get("need")) if isinstance(t, str) and t.strip()]
+        if relevance_texts:
+            query_vec = np.asarray(self.emb.text(relevance_texts), dtype=np.float32).mean(axis=0)
+            query_vec /= max(float(np.linalg.norm(query_vec)), 1e-12)
+        else:
+            query_vec = np.zeros(self.emb.dim, dtype=np.float32)
         if not match["terminals"] and graph["entity"]:
-            hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), 3)
+            k = self.settings.match_k
+            hits = self.entity_index.search(self.emb.text([v["text"] for v in plan["vertices"]]), k)
             candidates = {}
             for row in hits:
                 for key, score in row:
                     candidates[key] = max(score, candidates.get(key, -1))
-            top = sorted(candidates, key=lambda k: (-candidates[k], k))[:3]
+            top = sorted(candidates, key=lambda k: (-candidates[k], k))[:k]
             weights = np.exp((np.asarray([candidates[k] for k in top]) - max(candidates.values())) / .1)
             weights /= weights.sum()
             match["terminals"] = dict(zip(top, map(float, weights)))
             match["source"] = "entity_similarity_fallback"
+        # Speakers stay seeds: a fact whose other endpoint is the answer itself (for example
+        # "Maya suggested the title 'The Quiet Oven'") is reachable only through the speaker.
         ppr = query_guided_ppr(graph["entity"], graph["fact"], match["terminals"], query_vec,
-                               self.settings, plan["time_window"], table=self.fact_table(graph))
+                               self.settings, plan["time_window"], table=self.fact_table(graph),
+                               time_focus=plan.get("time_focus"))
         facts = ppr["facts"]
         for fact in facts:
             for ev in fact["evidence"]:
@@ -328,15 +349,25 @@ class Retriever:
         selected_images = {iid for iid in selected_images if graph["image"][iid]["turn_id"] in available_turns}
         retrieved_images = [{k: graph["image"][iid][k] for k in ("id", "key", "path", "turn_id", "role")}
                             for iid in sorted(selected_images)]
+        # ECHO runs after the factual branch: its background turns are chosen among the turns that
+        # branch did not already retrieve, so its limit is not spent on repeats.
+        echo = None
+        if answering and self.settings.echo_enabled:
+            echo = self.echo.search(self.store, graph, match, current,
+                                    background_query=plan["background_query"],
+                                    exclude_turns=available_turns)
+        route = "both" if echo and echo["status"] == "ok" else "fact"
         if echo and echo["status"] == "ok":
             # Community nodes reach the Reader only as the original turns they stand for.
             echo["background"], echo["images"] = echo_context(
                 self.store, [t["turn_id"] for t in echo["turns"]], current, graph)
         trace = {"id": current["id"], "query": current["user"], "plan": plan,
+                 "time_focus": plan.get("time_focus"), "fact_k": ppr.get("k", len(facts)),
                  "hypergraph_repair": hypergraph_repair,
                  "speakers": dict(current.get("speakers", {})),
                  "requested_route": "both", "executed_route": route, "echo_called": route != "fact",
                  "echo_attempted": echo is not None, "factual_query": current["user"],
+                 "fact_relevance_texts": relevance_texts,
                  "revision": self.store.revision, "match": match,
                  "facts": [{k: v for k, v in f.items() if k != "vector"} for f in facts],
                  "ppr_iterations": ppr["iterations"], "ppr_mass": ppr["mass"],

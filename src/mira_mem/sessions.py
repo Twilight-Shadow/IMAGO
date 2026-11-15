@@ -343,7 +343,8 @@ def title_session(root, directory, session_id, gateway=None):
             from .llm import Gateway
             from .store import Store
             store = Store(Path(directory) / "title-cache", "chat-session-title")
-            gateway = Gateway(Path(root) / "llm.json", store, enable_thinking=False)
+            from .model_registry import resolve_for_memory
+            gateway = Gateway(resolve_for_memory(root, directory), store, enable_thinking=False)
         response = gateway.complete("session_title", TITLE_SYSTEM, payload, json_output=True)
         candidate = response.get("title") if isinstance(response, dict) else None
         if isinstance(candidate, str):

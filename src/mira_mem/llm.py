@@ -59,13 +59,19 @@ def encode_original_image(path, uri_limit=20 * 1024 * 1024):
 
 
 class Gateway:
-    def __init__(self, config_path: Path, store, enable_thinking=False):
-        cfg = json.loads(config_path.read_text(encoding="utf-8-sig"))
-        if any(not isinstance(cfg.get(k), str) or not cfg[k].strip()
-               for k in ("model", "base-url", "api-key")):
-            raise ValueError("llm.json requires model, base-url and api-key strings")
-        self.model, self._key = cfg["model"].strip(), cfg["api-key"].strip()
-        parts = urlsplit(cfg["base-url"].strip().rstrip("/"))
+    def __init__(self, config, store, enable_thinking=False):
+        """config: a model file path (llm.json or llm-models/<id>.json) or a model_registry configuration."""
+        from .model_registry import read_config
+        cfg = config if isinstance(config, dict) else read_config(config)
+        self.model, self._key = cfg["model"], cfg["api_key"]
+        self.model_id, self.provider = cfg.get("id"), cfg["provider"]
+        self.json_mode, self.extra_body = cfg.get("json_mode", True), dict(cfg.get("extra_body") or {})
+        # Qwen-family endpoints take a thinking switch; other providers only receive one when configured.
+        self.thinking_flag = cfg.get("thinking") is not None or self.provider == "qwen" or (
+            self.provider == "openai-compatible" and self.model.lower().startswith("qwen"))
+        if cfg.get("thinking") is not None:
+            enable_thinking = cfg["thinking"]
+        parts = urlsplit(cfg["base_url"].rstrip("/"))
         path = parts.path.rstrip("/") or "/v1"
         if not path.endswith("/chat/completions"):
             path += "/chat/completions"
@@ -73,6 +79,15 @@ class Gateway:
         self.store, self.thinking = store, enable_thinking
         self._encoded_images = {}
         self.client = httpx.Client(timeout=httpx.Timeout(120, connect=15), follow_redirects=False)
+
+    def _payload(self, system, content, stream, json_output, prompt_json):
+        payload = {**self.extra_body, "model": self.model, "messages": [{"role": "system", "content": system},
+                   {"role": "user", "content": content}], "stream": stream, "temperature": 0.0}
+        if json_output and not prompt_json and self.json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        if self.thinking_flag:
+            payload["enable_thinking"] = self.thinking
+        return payload
 
     def _content(self, prompt, image_path):
         content = prompt
@@ -114,13 +129,7 @@ class Gateway:
             if cached.get("finish_reason") == "length":
                 raise ModelError("Provider truncated the saved response; no local output cap was set.")
             return parse_json(cached["text"]) if json_output else cached["text"]
-        payload = {"model": self.model, "messages": [{"role": "system", "content": system},
-                   {"role": "user", "content": content}], "stream": False,
-                   "temperature": 0.0}
-        if json_output and not prompt_json:
-            payload["response_format"] = {"type": "json_object"}
-        if self.model.lower().startswith("qwen"):
-            payload["enable_thinking"] = self.thinking
+        payload = self._payload(system, content, False, json_output, prompt_json)
         start = time.perf_counter()
         for attempt in range(RETRY_ATTEMPTS):
             try:
@@ -170,13 +179,7 @@ class Gateway:
         request_key = stable_id("call_prompt_json_v1" if prompt_json else "call_unbounded_v2",
                                 self.model, kind, system, prompt, signatures,
                                 self.thinking, 0.0, json_output)
-        payload = {"model": self.model, "messages": [{"role": "system", "content": system},
-                   {"role": "user", "content": content}], "stream": True,
-                   "temperature": 0.0}
-        if json_output and not prompt_json:
-            payload["response_format"] = {"type": "json_object"}
-        if self.model.lower().startswith("qwen"):
-            payload["enable_thinking"] = self.thinking
+        payload = self._payload(system, content, True, json_output, prompt_json)
         start = time.perf_counter()
         for attempt in range(RETRY_ATTEMPTS):
             parts = []

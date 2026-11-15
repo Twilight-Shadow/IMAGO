@@ -4,9 +4,11 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from .util import canonical_json
+from .util import canonical_json, loads_without_vector
 
 GRAPH_KINDS = ("entity", "relation", "fact", "episode", "image", "alignment", "decision")
+# Kinds whose rows carry a top-level embedding; a published row of these kinds must keep it.
+VECTOR_KINDS = ("entity", "relation", "fact", "episode")
 
 
 class Store:
@@ -62,20 +64,34 @@ class Store:
             "SELECT data FROM records WHERE kind=? ORDER BY rowid", (kind,))]
 
     def put(self, kind, key, data, revision=0, commit=True, immutable=False):
-        old = self.get(kind, key)
-        if immutable and old is not None:
-            if canonical_json(old) != canonical_json(data):
-                raise ValueError(f"Attempt to rewrite immutable {kind} {key}")
-            return
         encoded = canonical_json(data)
+        if immutable:
+            old = self.get(kind, key)
+            if old is not None:
+                if canonical_json(old) != encoded:
+                    raise ValueError(f"Attempt to rewrite immutable {kind} {key}")
+                return
+        # The upsert only rewrites a changed row, so mutable writes need no read first.
         self.db.execute("""INSERT INTO records VALUES (?,?,?,?)
           ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data,revision=excluded.revision
           WHERE records.data != excluded.data""", (kind, key, encoded, revision))
         if commit:
             self.db.commit()
 
-    def graph(self):
-        return {kind: {x["id"]: x for x in self.all(kind)} for kind in GRAPH_KINDS}
+    def graph(self, without_vectors=(), skip=()):
+        """All graph records. Kinds in without_vectors are read without their top-level `vector`,
+        whose float list is never decoded (a 1024/4096-float JSON list dominates each row).
+        Such rows must not be written back unless their vector is restored or recomputed.
+        Kinds in skip are returned empty, for callers that load the rows they need themselves."""
+        result = {}
+        for kind in GRAPH_KINDS:
+            if kind in skip:
+                result[kind] = {}
+                continue
+            decode = loads_without_vector if kind in without_vectors else json.loads
+            result[kind] = {x["id"]: x for x in (decode(r[0]) for r in self.db.execute(
+                "SELECT data FROM records WHERE kind=? ORDER BY rowid", (kind,)))}
+        return result
 
     def graph_changes(self, after_revision):
         marks = ",".join("?" for _ in GRAPH_KINDS)
@@ -95,16 +111,26 @@ class Store:
                 pending.append(turn["id"])
             self.set_meta("pending", pending, commit=False)
 
-    def commit_graph(self, graph, cache_id, turns, manifest):
+    def commit_graph(self, graph, cache_id, turns, manifest, changed=None):
+        """Publish one revision atomically. With `changed` ({kind: IDs}), only those rows are
+        written; otherwise every row is (unchanged rows keep their revision either way)."""
         if self.get("commit", cache_id):
             return self.get("commit", cache_id)
+        if changed is None:
+            rows = [(kind, key, row) for kind, items in graph.items() for key, row in items.items()]
+        else:
+            # Only callers that track changes load rows via graph(without_vectors=...); such a row
+            # has no `vector` key at all and must have received a fresh one before publishing.
+            rows = [(kind, key, graph[kind][key]) for kind in GRAPH_KINDS for key in sorted(changed.get(kind, ()))]
+            for kind, key, row in rows:
+                if kind in VECTOR_KINDS and "vector" not in row:
+                    raise ValueError(f"Refusing to publish {kind} {key} without its vector")
         revision = self.revision + 1
         manifest = {**manifest, "id": cache_id, "parent_revision": self.revision, "revision": revision,
                     "turn_ids": [t["id"] for t in turns], "committed_at": time.time()}
         with self.transaction():
-            for kind, rows in graph.items():
-                for key, row in rows.items():
-                    self.put(kind, key, row, revision=revision, commit=False)
+            for kind, key, row in rows:
+                self.put(kind, key, row, revision=revision, commit=False)
             self.put("commit", cache_id, manifest, revision, commit=False, immutable=True)
             done = set(manifest["turn_ids"])
             self.set_meta("pending", [x for x in self.meta("pending", []) if x not in done], commit=False)

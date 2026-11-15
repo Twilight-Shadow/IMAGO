@@ -3,8 +3,9 @@
 Seeds are the data entities HSGM matched to the planner's query vertices (vertex_map), never all
 participants of matched episodes. The deployed configuration searches one community from the best
 hypothesis (hyp_k=1); with hyp_k > 1 the next hypotheses are searched separately and unioned. For a question with an image, the segment where the most
-similar memory photo was shared is an extra seed. A community reaches the Reader only as the original
-dialogue turns its nodes stand for.
+similar memory photo was shared is an extra seed. A community reaches the Reader only as original
+dialogue turns: those of its episode and segment nodes that the factual branch has not already
+retrieved, strongest first, up to the turn limit.
 """
 import copy
 import hashlib
@@ -67,6 +68,8 @@ class EchoBackground:
         if clip.version != self.config["clip"]:
             raise ValueError(f"ECHO was trained on {self.config['clip']} features, not {clip.version}")
         self.clip = clip
+        # Background turns shown to the Reader; None keeps the checkpoint's configured value.
+        self.max_turns = None
         self._store, self._revision, self._index = None, None, None
 
     def bind(self, clip):
@@ -108,7 +111,11 @@ class EchoBackground:
             hyps = [list(dict.fromkeys(h + visual)) for h in (hyps or [seeds])]
         return seeds, hyps, visual
 
-    def search(self, store, graph, match, current, *, background_query=None):
+    def search(self, store, graph, match, current, *, background_query=None, exclude_turns=()):
+        """Search a background community and choose the turns that represent it.
+
+        exclude_turns are turns the Reader already receives (the factual branch's context); they are
+        left out before the turn limit applies, so the limit is spent on new turns only."""
         start = time.perf_counter()
         cfg = self.config
         result = {"model": self.version, "revision": store.revision,
@@ -140,14 +147,24 @@ class EchoBackground:
             found |= Searcher(g.adj, full, cfg["tau"]).search(view, max_hops=cfg["radius"])
             for v, s in zip(nodes.tolist(), scores.tolist()):
                 best[v] = max(best.get(v, 0.0), s)
-        # A turn's weight is the summed score of the community nodes that stand for it.
-        weight = {}
+        # A turn's weight is the summed score of the community's episode and segment nodes that
+        # contain it. Entity nodes shape the community but do not vote: an entity stands for every
+        # turn of every fact it appears in, which spreads weight over turns outside the topic.
+        exclude, weight, repeats = set(exclude_turns), {}, set()
         for v in found:
+            if v < g.n_ent:
+                continue
             for t in g.node_turns(v):
                 if t in g.turns and g.turns[t]["ordinal"] < current["ordinal"]:
-                    weight[t] = weight.get(t, 0.0) + best[v]
-        chosen = sorted(weight, key=lambda t: (-weight[t], g.turns[t]["ordinal"]))[:cfg["max_turns"]]
-        return {**result, "status": "ok", "query_text": text, "tau": cfg["tau"],
+                    if t in exclude:
+                        repeats.add(t)
+                    else:
+                        weight[t] = weight.get(t, 0.0) + best[v]
+        limit = self.max_turns or cfg["max_turns"]
+        chosen = sorted(weight, key=lambda t: (-weight[t], g.turns[t]["ordinal"]))[:limit]
+        return {**result, "status": "ok", "query_text": text, "tau": cfg["tau"], "max_turns": limit,
+                "turn_sources": "episode+segment", "candidate_turns": len(weight),
+                "already_retrieved_turns": len(repeats),
                 "seeds": [g.ref(v) for v in seeds], "visual_seeds": [g.ref(v) for v in visual],
                 "hypotheses": [[g.ref(v) for v in view] for view in views],
                 "community": [{**g.ref(v), "score": round(best[v], 4)}

@@ -3,17 +3,21 @@ import copy
 import time
 from .context import (QA_CONTEXT_VERSION, render_extraction, qa_context, qa_parts,
                       factual_source_blocks, label_factual_parts, session_pending, interaction_cache,
-                      session_cache_images)
+                      session_cache_images, referenced_images)
 from .dataset import user_view, check_source_turn, check_replay_prefix
 from .extraction import validate_named_extraction
 from .graph import merge_extraction, repair_coverage
 from .prompts import CHAT_READER, CONSOLE_READER, EXTRACTOR, READER
 from .util import stable_id, estimate_tokens, round_text
-from .answers import AnswerPreview, parse_answer, parse_console_reply, ANSWER_PROTOCOL, CHAT_PROTOCOL, CONSOLE_PROTOCOL
+from .answers import (AnswerPreview, parse_answer, parse_console_reply, expand_image_ids, ANSWER_PROTOCOL,
+                      CHAT_PROTOCOL, CONSOLE_PROTOCOL)
 from .retrieval import RETRIEVAL_VERSION
 from .prompts import PLANNER
 from .invariants import assert_fact_backed_graph
 from .corrections import VERSION as CORRECTIONS_VERSION, READER_RULES, confirmed_corrections, select_corrections
+
+# Entity vectors drive entity resolution; these kinds' vectors are only ever rewritten, never read.
+GRAPH_VECTORS_UNUSED_BY_MERGE = ("relation", "fact", "episode")
 
 
 class MemorySystem:
@@ -25,10 +29,11 @@ class MemorySystem:
         self.committer = None
         self.committing = set
 
-    def _extract(self, cache_id, turns, prompt, manifest):
+    def _extract(self, cache_id, turns, prompt, manifest, historical_graph=None):
         """Retry invalid output twice against the same original source, never weaken validation."""
         problem = None
-        historical_graph = self.store.graph()
+        if historical_graph is None:
+            historical_graph = self.store.graph(without_vectors=GRAPH_VECTORS_UNUSED_BY_MERGE)
         for attempt in range(3):
             system = EXTRACTOR
             raw = None
@@ -65,30 +70,41 @@ class MemorySystem:
         self.store.put("prompt", cache_id, manifest)
         started = time.perf_counter()
         try:
-            raw, extraction, extraction_attempts = self._extract(cache_id, turns, prompt, manifest)
-            graph = self.store.graph()
+            # One graph load serves validation and merging (the writer lock excludes other writers).
+            # Relation, fact and episode vectors are never read by the merge, so they are not decoded;
+            # images are read on demand (this cache's attachments here, alignment candidates from the
+            # descriptor cache). Only rows recorded in `changed` are published, each with a vector.
+            graph = self.store.graph(without_vectors=GRAPH_VECTORS_UNUSED_BY_MERGE, skip=("image",))
+            raw, extraction, extraction_attempts = self._extract(cache_id, turns, prompt, manifest, graph)
+            changed = {}
             for turn in turns:
                 for attachment in turn["user_images"] + turn["assistant_images"]:
                     iid = attachment["id"]
                     if iid not in graph["image"]:
-                        graph["image"][iid] = copy.deepcopy(self.store.get("image_cache", iid))
-            mapping, episode_ids, merges = merge_extraction(graph, extraction, self.emb, self.settings, cache_id)
+                        # A published descriptor equals its cache entry, so re-publishing it is a no-op.
+                        graph["image"][iid] = copy.deepcopy(self.store.get("image", iid)
+                                                            or self.store.get("image_cache", iid))
+                        changed.setdefault("image", set()).add(iid)
+            mapping, episode_ids, merges = merge_extraction(graph, extraction, self.emb, self.settings, cache_id,
+                                                            changed=changed)
             coverage = repair_coverage(graph, extraction, mapping, episode_ids, turns, cache_id)
+            # Coverage repair edits only this cache's episodes, including fallbacks it appends.
+            changed.setdefault("episode", set()).update(episode_ids)
             descriptions = [graph["episode"][eid]["description"] for eid in episode_ids]
             for eid, vector in zip(episode_ids, self.emb.text(descriptions)):
                 graph["episode"][eid]["vector"] = vector.tolist()
             for mention in extraction["visual_mentions"]:
-                self.images.align(graph, mention, mapping[mention["entity_id"]], cache_id)
+                self.images.align(graph, mention, mapping[mention["entity_id"]], cache_id, changed=changed)
             assert_fact_backed_graph(graph)
             result = self.store.commit_graph(graph, cache_id, turns, {
                 "reason": reason, "estimated_cache_tokens": sum(estimate_tokens(round_text(t)) for t in turns),
                 "prompt_manifest": {k: v for k, v in manifest.items() if k not in ("prompt", "system_prompt")},
                 "entity_mapping": mapping, "entity_merges": merges, "coverage": coverage,
                 "validation_issues": extraction["issues"], "extraction_attempts": extraction_attempts,
-                "seconds": round(time.perf_counter() - started, 3)})
+                "seconds": round(time.perf_counter() - started, 3)}, changed=changed)
             # Graph publish precedes descriptor cache refresh. Reconciled on restart.
-            for descriptor in graph["image"].values():
-                self.store.put("image_cache", descriptor["id"], descriptor)
+            for iid in sorted(changed.get("image", ())):
+                self.store.put("image_cache", iid, graph["image"][iid])
             return result
         except Exception as exc:
             self.store.put("failure", cache_id, {"id": cache_id, "stage": "flush",
@@ -201,7 +217,7 @@ class MemorySystem:
 
     def answer(self, current, persist=False, conversational=False, evidence_reporting=False, on_delta=None,
                reader_prompt=None):
-        """Console usage reports are opt-in; evaluation and legacy chat protocols stay unchanged."""
+        """Console usage reports are opt-in; the evaluation and plain chat protocols do not carry them."""
         if evidence_reporting and not conversational:
             raise ValueError("Evidence reporting requires a conversational reply")
         trace = self.prepare(current, answering=True)
@@ -226,10 +242,18 @@ class MemorySystem:
         if conversational and not raw.strip():
             raise ValueError("Reader returned an empty reply")
         answer = raw.strip() if conversational else parse_answer(raw)
+        extra = {}
+        if not conversational:
+            # An answer field naming a remembered image by its suffix gets the full shown ID.
+            uploads = {a["id"] for a in current.get("user_images", [])}
+            shown = [iid for iid in referenced_images(parts) if iid not in uploads]
+            expanded = expand_image_ids(answer, shown)
+            if expanded != answer:
+                extra["unexpanded_answer"], answer = answer, expanded
         if evidence_reporting:
             answer, used = parse_console_reply(raw, presented)
             trace = {**trace, "used_factual_ids": used, "presented_factual_ids": presented}
-        trace = {**trace, "reader_output": raw, "parsed_answer": answer, "answer_protocol": protocol}
+        trace = {**trace, **extra, "reader_output": raw, "parsed_answer": answer, "answer_protocol": protocol}
         if persist:
             turn = {**current, "assistant": answer if evidence_reporting else raw, "assistant_images": []}
             self.append_completed(turn, trace)

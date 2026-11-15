@@ -40,7 +40,8 @@ function MethodMenu({ method, onChange, disabled }: { method: string; onChange: 
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} aria-hidden />
-          <div className="absolute left-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] max-h-[70dvh] overflow-y-auto rounded-lg border border-ink-line bg-white p-1.5 shadow-lg">
+          {/* On wide screens the rail scrolls and clips anything wider than itself, so the menu takes the rail's width less a margin. */}
+          <div className="absolute left-0 top-full z-50 mt-2 w-[min(20rem,calc(100vw-2rem))] max-h-[70dvh] overflow-y-auto rounded-lg border border-ink-line bg-white p-1.5 shadow-lg lg:-left-2 lg:w-[calc(clamp(14rem,20vw,19rem)_-_1.125rem)]">
             <div className="px-2.5 pb-1 pt-1.5 font-mono text-[10px] uppercase tracking-wider text-mist/60">
               Memory method
             </div>

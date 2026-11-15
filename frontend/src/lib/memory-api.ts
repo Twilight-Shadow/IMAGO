@@ -6,6 +6,8 @@ export type MemoryJob = {
   question?: string; date?: string; stage?: "retrieval" | "answer" | "update";
   session_id?: string;
   turn_id?: string;
+  /** Chat model the question was answered with */
+  model?: string;
   answer_partial?: string;
   images?: { id: string; name: string }[];
   result?: { answer?: string; reader_output?: string; evidence?: RetrievalEvidence; update?: { committing: string[]; open_cache: number };
@@ -16,6 +18,8 @@ export type SavedMemory = {
   id: string; name: string; source: string; status: string; revision: number; scenario: string;
   /** Ties the memories one history import created for each method */
   group?: string;
+  /** Chat model used when a request names none: background commits, insights, titles */
+  model?: string;
   updated_at: string; counts: Record<string, number>; total_turns?: number; total_images?: number; pending?: number; job?: MemoryJob;
   /** Topic caches the service is committing in the background */
   update?: { active: number; last: { status: string; reason: string; error?: string } | null };

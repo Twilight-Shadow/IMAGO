@@ -15,6 +15,8 @@ import { buildNotes, evidenceForSession, type RetrievalEvidence } from "@/lib/ev
 import { pipelineFromJob } from "@/lib/pipeline";
 import { ChatMessage, ChatImage } from "@/lib/mock";
 import { useBaselines } from "@/lib/use-baseline";
+import { useChatModels } from "@/lib/models";
+import { ModelPicker } from "@/components/ModelPicker";
 
 function nowTime() {
   return new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -98,6 +100,7 @@ export default function Home() {
   const pipeline = pipelineFromJob(askJob);
   const { baselines } = useBaselines();
   const insights = useMiraInsights(snapshot?.memory.id ?? null, `${snapshot?.revision ?? 0}:${insightsEpoch}`);
+  const chatModels = useChatModels(snapshot?.memory.id ?? null, snapshot?.memory.model ?? null);
   const { updateTodo } = insights;
   const knowledgeUpdates = (insights.data?.knowledgeUpdates ?? []).filter((item) =>
     item.status === "pending" && sessionMatches(item.session_id, activeSessionId));
@@ -281,6 +284,7 @@ export default function Home() {
         form.set("op", "ask"); form.set("memory_id", memory.id); form.set("question", text);
         form.set("date", new Date().toLocaleDateString("en-CA"));
         form.set("session_id", activeSessionId);
+        form.set("model", chatModels.selected);
         images.forEach((image) => image.file && form.append("images", image.file, image.name));
         setSessions((old) => old.map((session) => session.id === activeSessionId
           ? { ...session, updated_at: new Date().toISOString(),
@@ -295,7 +299,7 @@ export default function Home() {
       } catch (e) { setMemoryError(e instanceof Error ? e.message : "Could not send the question"); }
       finally { setSending(false); }
     },
-    [sending, working, dirty, sessionsLoading, snapshot?.memory, activeSessionId, receiveJob, updateTodo]
+    [sending, working, dirty, sessionsLoading, snapshot?.memory, activeSessionId, receiveJob, updateTodo, chatModels.selected]
   );
 
   const newChat = useCallback(async () => {
@@ -407,6 +411,7 @@ export default function Home() {
             onSend={handleSend}
             onClear={() => void newChat()}
             clearLabel="New chat"
+            modelPicker={<ModelPicker state={chatModels} disabled={!snapshot || sending || working || dirty || sessionsLoading} />}
             onToggleSidebar={() => setSidebarOpen(true)}
           />
         </div>

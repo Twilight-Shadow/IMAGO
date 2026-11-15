@@ -1,44 +1,60 @@
-"""Pixel and sending-message retrieval; two-stage rank fusion over original images."""
+"""Pixel and sending-message retrieval over original images, fused by standardised similarity."""
 import numpy as np
 
-
-def rrf(rankings):
-    scores, rows = {}, {}
-    for ranking in rankings:
-        seen = set()
-        for rank, row in enumerate(ranking, 1):
-            iid = row["image_id"]
-            if iid in seen:
-                continue
-            seen.add(iid)
-            scores[iid] = scores.get(iid, 0.0) + 1.0 / (60 + rank)
-            rows.setdefault(iid, row)
-    return [{**rows[iid], "score": scores[iid]}
-            for iid in sorted(scores, key=lambda i: (-scores[i], i))]
+CHANNELS = ("pixel_text", "pixel_image", "sending_context")
 
 
-def unique_image_ranking(index, metadata, queries, allowed, count):
-    """Overfetch per query until enough distinct, time-eligible originals are found."""
+def image_scores(index, metadata, queries, allowed):
+    """Every eligible image's best cosine similarity over the queries and over the vectors indexed
+    for it: the whole image and its crops, or the message that sent it."""
     best = {}
-    for query in queries:
-        depth = min(len(index.ids), max(1, count))
-        found = {}
-        while depth:
-            for key, score in index.search(np.asarray([query]), depth)[0]:
-                row = metadata[key]
-                iid = row["image_id"]
-                if iid in allowed and score > found.get(iid, {}).get("score", -2):
-                    found[iid] = {**row, "score": score}
-            if len(found) >= count or depth == len(index.ids):
-                break
-            depth = min(2 * depth, len(index.ids))
-        for iid, row in found.items():
-            if row["score"] > best.get(iid, {}).get("score", -2):
-                best[iid] = row
-    return sorted(best.values(), key=lambda r: (-r["score"], r["image_id"]))[:count]
+    if len(queries) == 0 or not index.ids:
+        return best
+    for hits in index.search(np.asarray(queries), len(index.ids)):
+        for key, score in hits:
+            row = metadata[key]
+            iid = row["image_id"]
+            if iid in allowed and score > best.get(iid, {}).get("score", -2):
+                best[iid] = {**row, "score": score}
+    return best
+
+
+def standardized(scores):
+    """One channel's similarities as z-scores over the eligible images: how far an image stands out
+    from the user's other images for this question. A channel with a single image or with no
+    spread cannot tell images apart and contributes nothing; with two images it is a plain vote."""
+    if len(scores) < 2:
+        return {}
+    values = np.asarray(list(scores.values()), dtype=np.float64)
+    mean, spread = values.mean(), values.std()
+    if spread < 1e-6:
+        return {}
+    return {iid: float((value - mean) / spread) for iid, value in scores.items()}
+
+
+def fuse(channels):
+    """Rank images by the sum of their standardised similarities. Cosine values of text against
+    pixels, image against pixels and text against text lie on different scales, so raw values of
+    different channels are never compared or added; an image a channel has no evidence for is
+    average (zero) in it."""
+    z = {name: standardized({iid: row["score"] for iid, row in rows.items()})
+         for name, rows in channels.items()}
+    described = {}
+    for name in CHANNELS:
+        for iid, row in channels.get(name, {}).items():
+            described.setdefault(iid, row)
+    fused = []
+    for iid, row in described.items():
+        parts = {name: z[name][iid] for name in channels if iid in z[name]}
+        fused.append({**row, "score": float(sum(parts.values())), "standardized": parts,
+                      "similarity": {name: rows[iid]["score"] for name, rows in channels.items() if iid in rows}})
+    return sorted(fused, key=lambda r: (-r["score"], r["image_id"]))
 
 
 def retrieve_visual(retriever, plan, current, graph):
+    """Fused image recall: the top visual_k images by summed standardised similarity. Up to three
+    channels give evidence for an image: the question's text against its pixels, the question's
+    attached images against its pixels, and the question's text against the message that sent it."""
     # The planner refines retrieval; it cannot switch off image recall.
     base_queries = list(dict.fromkeys(q for q in (current.get("user"), plan.get("query"))
                                       if isinstance(q, str) and q.strip()))
@@ -70,30 +86,32 @@ def retrieve_visual(retriever, plan, current, graph):
         stored = retriever.store.get("image_cache", a["id"]) or retriever.store.get("query_image", a["id"])
         if stored:
             image_vectors[a["id"]] = stored["vector"]
-    # Candidate overfetch is a retrieval setting, not a prompt/content truncation.
-    candidates = max(retriever.settings.visual_k * 4, 1)
+    settings = retriever.settings
+    shown = max(settings.visual_k * 4, 1)          # per-channel rows kept in the trace, not a cut
+    best = lambda rows: sorted(rows.values(), key=lambda r: (-r["score"], r["image_id"]))[:shown]
     ranked_items, details = [], []
     for item in items:
         pixel_queries = list(dict.fromkeys(base_queries + item["visual_queries"]))
         context_queries = list(dict.fromkeys(base_queries + [item["text_query"]]))
         pixel_queries = [q for q in pixel_queries if q.strip()]
         context_queries = [q for q in context_queries if q.strip()]
-        pixel_text = unique_image_ranking(retriever.visual_index, retriever.visual_rows,
-            visual_text(pixel_queries), allowed, candidates)
-        pixel_image = unique_image_ranking(retriever.visual_index, retriever.visual_rows,
-            [image_vectors[i] for i in item["query_image_ids"] if i in image_vectors], allowed, candidates)
-        pixels = rrf([pixel_text, pixel_image])
-        context = unique_image_ranking(retriever.sending_index, retriever.sending_rows,
-            retriever.emb.text(context_queries), allowed, candidates)
-        ranked = rrf([pixels, context])
+        channels = {
+            "pixel_text": image_scores(retriever.visual_index, retriever.visual_rows,
+                                       visual_text(pixel_queries), allowed),
+            "pixel_image": image_scores(retriever.visual_index, retriever.visual_rows,
+                                        [image_vectors[i] for i in item["query_image_ids"] if i in image_vectors],
+                                        allowed),
+            "sending_context": image_scores(retriever.sending_index, retriever.sending_rows,
+                                            retriever.emb.text(context_queries), allowed)}
+        ranked = fuse({name: rows for name, rows in channels.items() if rows})
         ranked_items.append((item["id"], ranked))
         details.append({"id": item["id"], "query": item, "pixel_text_queries": pixel_queries,
-            "sending_text_queries": context_queries,
-            "pixel_text": pixel_text, "pixel_image": pixel_image,
-            "pixels": pixels, "sending_context": context, "fused": ranked})
-    # Keep each comparison item represented, without counting repeated captions as votes.
+                        "sending_text_queries": context_queries,
+                        **{name: best(channels[name]) for name in CHANNELS}, "fused": ranked[:shown]})
+    # Walk the fused rankings round-robin, so each comparison item stays represented and repeated
+    # captions do not count as votes.
     selected, seen, positions = [], set(), [0] * len(ranked_items)
-    while len(selected) < retriever.settings.visual_k:
+    while len(selected) < settings.visual_k:
         progress = False
         for i, (item_id, ranking) in enumerate(ranked_items):
             while positions[i] < len(ranking) and ranking[positions[i]]["image_id"] in seen:
@@ -102,12 +120,13 @@ def retrieve_visual(retriever, plan, current, graph):
                 row = ranking[positions[i]]
                 positions[i] += 1
                 seen.add(row["image_id"])
-                selected.append({**row, "selected_for": item_id})
                 progress = True
-                if len(selected) >= retriever.settings.visual_k:
+                selected.append({**row, "selected_for": item_id})
+                if len(selected) >= settings.visual_k:
                     break
         if not progress:
             break
-    return selected, {"items": details, "fusion": "two-stage RRF (constant 60), round-robin items",
-                      "candidate_k": candidates, "caption_index": False, "always_on": True,
+    return selected, {"items": details,
+                      "fusion": "sum of per-channel z-scores over eligible images, round-robin items",
+                      "eligible_images": len(allowed), "caption_index": False, "always_on": True,
                       "base_queries": base_queries}

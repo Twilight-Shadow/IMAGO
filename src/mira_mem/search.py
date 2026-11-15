@@ -33,8 +33,10 @@ def _connect(path, readonly=True):
 
 
 def _load_graph(directory):
+    """Text search reads names, descriptions and fact text only: embeddings are never decoded."""
+    from .util import loads_without_vector
     with contextlib.closing(_connect(Path(directory) / "memory.sqlite3")) as db:
-        return {kind: [json.loads(row[0]) for row in db.execute(
+        return {kind: [loads_without_vector(row[0]) for row in db.execute(
             "SELECT data FROM records WHERE kind=? ORDER BY rowid", (kind,))]
             for kind in ("entity", "episode", "fact", "alignment")}
 

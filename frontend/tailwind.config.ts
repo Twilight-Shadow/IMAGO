@@ -1,4 +1,5 @@
 import type { Config } from "tailwindcss";
+import plugin from "tailwindcss/plugin";
 
 const config: Config = {
   content: ["./src/**/*.{js,ts,jsx,tsx,mdx}"],
@@ -31,7 +32,10 @@ const config: Config = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // roomy: the nearest size container (the chat composer) has room for all its controls in one row.
+    plugin(({ addVariant }) => addVariant("roomy", "@container (min-width: 840px)")),
+  ],
 };
 
 export default config;

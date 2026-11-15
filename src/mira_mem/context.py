@@ -4,7 +4,7 @@ import re
 from .util import estimate_tokens, stable_id
 from .speakers import speaker_name, dialogue_message
 
-QA_CONTEXT_VERSION = "session-cache-v2"
+QA_CONTEXT_VERSION = "timeline-v1"
 SESSION_CACHE_HEADER = "CURRENT SESSION INTERACTION CACHE (completed turns; original messages):"
 
 
@@ -241,45 +241,115 @@ def render_extraction(turns, traces, store, settings):
     return prompt, manifest
 
 
+def timeline_roles(trace):
+    """Tag of each timeline interaction: "" for a retrieval anchor (fact or image), "context" for a
+    neighbour kept for continuity, "background" for an ECHO-only interaction."""
+    roles = {}
+    for tid, reasons in (trace.get("expanded_provenance") or {}).items():
+        roles[tid] = "context" if reasons and all(r.get("kind") == "neighbor" for r in reasons) else ""
+    for snippet in (trace.get("echo") or {}).get("background", []):
+        roles.setdefault(snippet["turn_id"], "background")
+    return roles
+
+
+def matched_quotes(trace, limit=3):
+    """Exact original sentences behind the retrieved facts, per source interaction (fact order)."""
+    quotes = {}
+    for fact in trace.get("facts", []):
+        for ev in fact.get("evidence", []):
+            quote = ev.get("source_quote")
+            if isinstance(quote, str) and quote.strip():
+                rows = quotes.setdefault(ev["source_turn_id"], [])
+                if quote not in rows and len(rows) < limit:
+                    rows.append(quote)
+    return quotes
+
+
+def timeline_header(snippet, tag=""):
+    """Compact per-interaction line; the date and session also open each timeline group."""
+    precision = snippet.get("date_precision", "day")
+    return (f"INTERACTION {snippet['turn_id']} DATE {snippet['date']}"
+            + (f" DATE_PRECISION {precision}" if precision != "day" else "") + (f" ({tag})" if tag else ""))
+
+
+def timeline_group(snippet):
+    return f"\n--- {snippet['date']} · session {snippet.get('session_id') or 'unknown'} ---"
+
+
+def quote_line(quote):
+    return f'★ "{quote}"'
+
+
+TIMELINE_HEADER = ("MEMORY TIMELINE (original interactions in date order; ★ quotes the sentence retrieval matched; "
+                   "(context) marks a neighbouring interaction, (background) a related earlier topic):")
+
+
 def qa_parts(current, trace, pending, current_images=None):
-    """Retrieved originals, this session's uncommitted context, and the current input."""
+    """Reader input in the layout of the trace's QA context version.
+
+    timeline-v1, the layout prepare() records: one dated timeline of the retrieved and ECHO originals,
+    then this session's uncommitted context and the current input; every remembered image is sent
+    as pixels. Other versions keep their recorded layout, so saved packets stay reproducible and
+    auditable."""
+    timeline = trace.get("qa_context_version") == "timeline-v1"
     parts, placed = [], set()
     echo = trace.get("echo") or {}
     cache = interaction_cache(current, trace, pending)
-    selected = {a["id"]: a for a in session_cache_images(current, trace, pending)
-                + trace.get("retrieved_images", []) + echo.get("images", [])}
+    remembered = trace.get("retrieved_images", []) + echo.get("images", [])
+    selected = {a["id"]: a for a in session_cache_images(current, trace, pending) + remembered}
     interactions = {s["turn_id"]: s for s in trace.get("background", [])}
-    # ECHO turns keep their evidence type: a separate section, never repeating an interaction above.
+    # ECHO turns never repeat an interaction: in the timeline they are tagged (background); older
+    # layouts give them their own section.
     related = [s for s in echo.get("background", []) if s["turn_id"] not in interactions]
+    roles, quotes = timeline_roles(trace), matched_quotes(trace)
+    question_label = timeline or trace.get("qa_context_version") == "session-cache-v3-question-image"
 
     def text(value):
         parts.append({"type": "text", "text": value})
 
-    def photo(attachment):
+    def photo(attachment, question=False):
         iid = attachment["id"]
         if iid in placed:
             text(f"IMAGE_REF {iid} (original image shown earlier)")
             return
-        text(f"ORIGINAL IMAGE {iid} | sent in {attachment['turn_id']}:{attachment['role']}")
+        # The current message's own picture is what "this picture" or "the provided image" means;
+        # remembered photos keep their source interaction so the two are never confused.
+        text(question_image_header(iid) if question
+             else f"ORIGINAL IMAGE {iid} | sent in {attachment['turn_id']}:{attachment['role']}")
         parts.append({"type": "image", "image_id": iid, "path": attachment["path"],
                       "origin_turn": attachment["turn_id"], "role": attachment["role"]})
         placed.add(iid)
 
+    def messages(snippet):
+        for message in snippet["messages"]:
+            attachments = [a for a in snippet.get("attachments", []) if a["role"] == message["role"]]
+            text(message_text(message, attachments))
+            for attachment in attachments:
+                if attachment["id"] in selected:
+                    photo(selected[attachment["id"]])
+
     def dialogue(snippets):
         for snippet in sorted(snippets, key=lambda s: (s["ordinal"], s["turn_id"])):
             text("\n" + interaction_header(snippet))
-            for message in snippet["messages"]:
-                attachments = [a for a in snippet.get("attachments", []) if a["role"] == message["role"]]
-                text(message_text(message, attachments))
-                for attachment in attachments:
-                    if attachment["id"] in selected:
-                        photo(selected[attachment["id"]])
+            messages(snippet)
 
-    if related:
-        text("RELATED BACKGROUND DIALOGUE (earlier interactions on the topic; original messages):")
-        dialogue(related)
-    text(("\n" if related else "") + "RAW DIALOGUE (chronological; original messages):")
-    dialogue(interactions.values())
+    if timeline:
+        text(TIMELINE_HEADER)
+        group = None
+        for snippet in sorted(list(interactions.values()) + related, key=lambda s: (s["ordinal"], s["turn_id"])):
+            if (snippet["date"], snippet.get("session_id")) != group:
+                group = (snippet["date"], snippet.get("session_id"))
+                text(timeline_group(snippet))
+            text(timeline_header(snippet, roles.get(snippet["turn_id"], "")))
+            for quote in quotes.get(snippet["turn_id"], []):
+                text(quote_line(quote))
+            messages(snippet)
+    else:
+        if related:
+            text("RELATED BACKGROUND DIALOGUE (earlier interactions on the topic; original messages):")
+            dialogue(related)
+        text(("\n" if related else "") + "RAW DIALOGUE (chronological; original messages):")
+        dialogue(interactions.values())
     if cache:
         text(SESSION_CACHE_HEADER)
         dialogue(cache["turns"])
@@ -292,8 +362,12 @@ def qa_parts(current, trace, pending, current_images=None):
     text(message_text(dialogue_message(current, "user"),
                       current['user_images']))
     for attachment in current["user_images"]:
-        photo(attachment)
+        photo(attachment, question=question_label)
     return parts
+
+
+def question_image_header(image_id):
+    return f"QUESTION IMAGE {image_id} | attached to the current question"
 
 
 def referenced_images(parts):

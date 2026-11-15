@@ -24,6 +24,30 @@ def simple_concept(value):
     return text
 
 
+def sam_version(settings):
+    """Grounding-cache version of SAM3 at this score threshold, known without loading the model."""
+    return "sam3-9999e2341ceef5e1-max2048-score-" + str(settings.sam_score)
+
+
+class LazySAM3:
+    """SAM3 whose weights load on the first grounding call; callers that never segment skip them."""
+
+    def __init__(self, checkpoint: Path, settings, device="cuda:0"):
+        self.checkpoint, self.settings, self.device = checkpoint, settings, device
+        self.version = sam_version(settings)
+        self._model = None
+        self._stats = {"backbone_calls": 0, "prompt_calls": 0, "backbone_hits": 0, "seconds": 0.0}
+
+    @property
+    def stats(self):
+        return self._model.stats if self._model is not None else self._stats
+
+    def ground(self, image_path, concept):
+        if self._model is None:
+            self._model = SAM3(self.checkpoint, self.settings, self.device)
+        return self._model.ground(image_path, concept)
+
+
 class SAM3:
     def __init__(self, checkpoint: Path, settings, device="cuda:0"):
         import torch
@@ -36,7 +60,7 @@ class SAM3:
                                            load_from_HF=False, eval_mode=True).eval().to(device)
         self.processor = Sam3Processor(self.model, device=device, confidence_threshold=settings.sam_score)
         self.cached_key, self.state = None, None
-        self.version = "sam3-9999e2341ceef5e1-max2048-score-" + str(settings.sam_score)
+        self.version = sam_version(settings)
         self.stats = {"backbone_calls": 0, "prompt_calls": 0, "backbone_hits": 0, "seconds": 0.0}
 
     def ground(self, image_path: str, concept: str) -> list[dict]:
@@ -238,8 +262,13 @@ class ImageManager:
         self.store.put("query_image", attachment["id"], descriptor)
         return descriptor
 
-    def align(self, graph, mention, canonical_entity_id, cache_id):
+    def align(self, graph, mention, canonical_entity_id, cache_id, changed=None):
+        """Ground a visual mention in its candidate images. `changed` ({kind: set of IDs}) collects
+        every graph row this call writes, so a commit can persist only those rows."""
         decisions = []
+        changed = changed if changed is not None else {}
+        def mark(kind, key):
+            changed.setdefault(kind, set()).add(key)
         for iid in mention["candidate_image_ids"]:
             descriptor = copy.deepcopy(graph["image"].get(iid) or self.store.get("image_cache", iid))
             if not descriptor:
@@ -247,6 +276,7 @@ class ImageManager:
             previous = {c["id"] for c in descriptor["crops"]}
             ids = self.ground(descriptor, mention["concept"])
             graph["image"][iid] = descriptor
+            mark("image", iid)
             status = ("invalid_concept" if not simple_concept(mention["concept"]) else
                       "grounding_failed" if not ids else "identity_uncertain" if mention.get("identity_status") != "supported"
                       else "accepted")
@@ -259,6 +289,7 @@ class ImageManager:
                         "historical_image": descriptor["turn_id"] != mention["source_turn_id"],
                         "reused_crop_ids": [cid for cid in ids if cid in previous]}
             graph["decision"][decision_id] = decision
+            mark("decision", decision_id)
             if status == "accepted":
                 # A mention can refer to several segmented instances. Multiplicity
                 # does not invalidate grounding; preserve each distinct crop link.
@@ -269,10 +300,12 @@ class ImageManager:
                                        "crop_id": crop_id, "evidence": [], "created_revision": self.store.revision + 1})
                     if decision_id not in alignment["evidence"]:
                         alignment["evidence"].append(decision_id)
+                    mark("alignment", alignment_id)
             decisions.append(decision)
         if not mention["candidate_image_ids"]:
             did = stable_id("unresolved", cache_id, canonical_entity_id, mention["source_message_id"], mention["source_quote"])
             graph["decision"][did] = {"id": did, "status": "no_candidate", "mention": mention,
                                      "entity_id": canonical_entity_id, "revision": self.store.revision + 1}
+            mark("decision", did)
         return decisions
 

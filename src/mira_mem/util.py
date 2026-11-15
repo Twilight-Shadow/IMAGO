@@ -22,6 +22,25 @@ def canonical_json(obj) -> str:
     return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
+_VECTOR_TAIL = ',"vector":['
+
+
+def loads_without_vector(text: str) -> dict:
+    """Decode a stored record without its top-level `vector`, skipping the float list's parse.
+
+    Records are written as sorted-key JSON, so for entity/relation/fact/episode rows the embedding is
+    the last top-level key. The tail is cut only when nothing but numbers follows it (no further
+    string or object); any other layout is decoded normally and the key removed.
+    """
+    cut = text.rfind(_VECTOR_TAIL)
+    if cut != -1 and text.endswith("]}") and text.find('"', cut + len(_VECTOR_TAIL)) == -1 \
+            and text.find("{", cut) == -1:
+        return json.loads(text[:cut] + "}")
+    row = json.loads(text)
+    row.pop("vector", None)
+    return row
+
+
 def write_json(path: Path, obj):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
