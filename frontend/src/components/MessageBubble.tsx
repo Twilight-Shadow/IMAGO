@@ -162,25 +162,36 @@ function Rich({ text, links, onOpen }: { text: string; links: ImageLinks | null;
   return <div className="min-w-0 space-y-2">{blocks}</div>;
 }
 
-function AgentAvatar({ initial }: { initial: string }) {
+export function AgentAvatar({ size = "md", title }: { size?: "md" | "sm"; title?: string }) {
+  const sm = size === "sm";
   return (
     <span
-      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]"
-      aria-hidden
+      className={`flex shrink-0 select-none items-center justify-center bg-[#18181B] text-white ${sm ? "mt-0.5 h-6 w-6 rounded-[7px] shadow-[0_1px_2px_rgba(24,24,27,0.14)]" : "h-9 w-9 rounded-[10px] shadow-[0_1px_3px_rgba(24,24,27,0.18)]"}`}
+      title={title}
+      aria-hidden={!title}
     >
-      {initial}
+      <svg viewBox="0 0 24 24" fill="none" className={sm ? "h-3.5 w-3.5" : "h-5 w-5"} aria-hidden>
+        <circle cx="12" cy="4.2" r="1.2" fill="currentColor" />
+        <path d="M12 5.4V8" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        <rect x="4" y="8" width="16" height="11.2" rx="3.6" stroke="currentColor" strokeWidth="1.9" />
+        <rect x="8.4" y="11.7" width="2.1" height="3.8" rx="1.05" fill="currentColor" />
+        <rect x="13.5" y="11.7" width="2.1" height="3.8" rx="1.05" fill="currentColor" />
+      </svg>
     </span>
   );
 }
 
-function UserAvatar() {
+export function UserAvatar({ size = "md", title }: { size?: "md" | "sm"; title?: string }) {
+  const sm = size === "sm";
   return (
     <span
-      className="flex h-8 w-8 shrink-0 select-none items-center justify-center rounded-full bg-[#B4B4B4] text-white"
-      aria-hidden
+      className={`flex shrink-0 select-none items-center justify-center border border-[#E4E4E7] bg-[#F4F4F5] text-[#18181B] ${sm ? "mt-0.5 h-6 w-6 rounded-[7px]" : "h-9 w-9 rounded-[10px]"}`}
+      title={title}
+      aria-hidden={!title}
     >
-      <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4">
-        <path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2c-3.33 0-8 1.67-8 5v1h16v-1c0-3.33-4.67-5-8-5Z" />
+      <svg viewBox="0 0 24 24" fill="none" className={sm ? "h-3.5 w-3.5" : "h-5 w-5"} aria-hidden>
+        <circle cx="12" cy="8.2" r="3.4" stroke="currentColor" strokeWidth="1.9" />
+        <path d="M5.4 19.4c0-3.1 2.95-5.1 6.6-5.1s6.6 2 6.6 5.1" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
       </svg>
     </span>
   );
@@ -234,7 +245,7 @@ export function MessageBubble({
   message,
   streamedText, streamActive = true,
   onHoverEvidence, onInspectEvidence,
-  agentName = "Mira", inlineImageIds = false,
+  agentName = "Assistant", inlineImageIds = false,
 }: {
   message: ChatMessage;
   streamedText?: string;
@@ -242,7 +253,7 @@ export function MessageBubble({
   onHoverEvidence: (id: string | null) => void;
   onInspectEvidence?: (id: string) => void;
   agentName?: string;
-  /** Resolve raw memory IDs as well as numbered image references (MIRA). */
+  /** Resolve raw memory IDs as well as numbered image references (IMAGO). */
   inlineImageIds?: boolean;
 }) {
   const [preview, setPreview] = useState<PreviewImage | null>(null);
@@ -250,8 +261,8 @@ export function MessageBubble({
   if (message.role === "user") {
     return (
       <div className="msg-enter flex flex-col items-end">
-        <div className="flex w-full min-w-0 items-end justify-end gap-2.5">
-          <div className="min-w-0 max-w-[calc(100%_-_42px)] sm:max-w-[86%] xl:max-w-[80%]">
+        <div className="flex w-full min-w-0 items-end justify-end gap-3">
+          <div className="min-w-0 max-w-[calc(100%_-_48px)] sm:max-w-[86%] xl:max-w-[80%]">
             <div className="[overflow-wrap:anywhere] rounded-2xl rounded-br-md bg-white px-4 py-2.5 text-[14px] leading-relaxed text-[#1F2023] shadow-sm">
               {!!message.images?.length && <div className={`grid justify-items-start gap-2 ${message.images.length > 1 ? "grid-cols-2" : "grid-cols-1"} ${message.text ? "mb-3" : ""}`}>
                 {message.images.map((image) => <button key={image.id} type="button" aria-label={`View uploaded image ${image.name}`} onClick={() => setPreview({ src: image.src, caption: image.name })} className="block w-fit max-w-full overflow-hidden rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal">
@@ -264,7 +275,7 @@ export function MessageBubble({
           </div>
           <UserAvatar />
         </div>
-        {time && <div className="mt-1 pr-10 font-mono text-[10px] text-[#71717A]">{time}</div>}
+        {time && <div className="mt-1 pr-12 font-mono text-[10px] text-[#71717A]">{time}</div>}
         {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
       </div>
     );
@@ -275,9 +286,9 @@ export function MessageBubble({
   const unmatched = links ? (message.images ?? []).filter((image) => !links.matched.has(image.id)) : [];
   return (
     <div className="msg-enter flex flex-col items-start">
-      <div className="flex w-full min-w-0 items-start gap-2.5">
-        <AgentAvatar initial={agentName.slice(0, 1)} />
-        <div className="min-w-0 max-w-[calc(100%_-_42px)] sm:max-w-[86%] xl:max-w-[80%]">
+      <div className="flex w-full min-w-0 items-start gap-3">
+        <AgentAvatar />
+        <div className="min-w-0 max-w-[calc(100%_-_48px)] sm:max-w-[86%] xl:max-w-[80%]">
           <div className="[overflow-wrap:anywhere] rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 text-[14px] leading-relaxed text-[#23262E] shadow-[0_1px_2px_rgba(20,24,38,0.06)]">
             <Rich text={text} links={links} onOpen={setPreview} />
             {message.streaming && streamActive && <span className="stream-caret" aria-hidden />}
@@ -289,7 +300,7 @@ export function MessageBubble({
           </div>
         </div>
       </div>
-      <div className="mt-1 pl-10 font-mono text-[10px] text-[#71717A]">{agentName}{time ? ` · ${time}` : ""}</div>
+      <div className="mt-1 pl-12 font-mono text-[10px] text-[#71717A]">{agentName}{time ? ` · ${time}` : ""}</div>
       {preview && <ImageLightbox image={preview} onClose={() => setPreview(null)} />}
     </div>
   );

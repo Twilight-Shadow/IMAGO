@@ -4,13 +4,14 @@ import { noteDate } from "@/lib/evidence-notes";
 import { turnMessages, unitLabel, type BaselineUnit } from "@/lib/baseline";
 import type { PreviewImage } from "../ImageLightbox";
 import { evidenceTitle } from "@/lib/baseline-evidence-display";
+import { AgentAvatar, UserAvatar } from "../MessageBubble";
 
 /** One dialogue turn as stored in a text unit. */
 export function TurnText({ text, dark = false }: { text: string; dark?: boolean }) {
   return <div className="space-y-2 text-[12px] leading-[1.65]">{turnMessages(text).map((message, i) => {
     const user = message.speaker !== "Assistant";
-    return <div key={i} className="flex items-start gap-2">
-      <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-semibold ${user ? (dark ? "bg-[#DCDEE0] text-[#323438]" : "bg-[#E4E4E7] text-[#606A68]") : (dark ? "bg-[#E4E4E7] text-[#52525B]" : "bg-[#E4E4E7] text-[#52525B]")}`} title={message.speaker}>{(message.speaker || "?").slice(0, 1).toUpperCase()}</span>
+    return <div key={i} className="flex items-start gap-2.5">
+      {user ? <UserAvatar size="sm" title={message.speaker} /> : <AgentAvatar size="sm" title={message.speaker} />}
       <p className={`min-w-0 whitespace-pre-line break-words ${dark ? (user ? "text-[#34373B]" : "text-[#62676E]") : (user ? "text-[#344352]" : "text-[#747D80]")}`}>{message.text}</p>
     </div>;
   })}</div>;

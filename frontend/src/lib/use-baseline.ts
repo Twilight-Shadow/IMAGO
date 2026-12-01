@@ -69,7 +69,7 @@ export function useBaseline(method: string) {
   const ask = useCallback(async (text: string, images: ChatImage[]) => {
     if (busy || !memory) {
       images.forEach((image) => URL.revokeObjectURL(image.src));
-      if (!memory) setError("Open a memory under Memory Management (MIRA-MEM) before asking a question.");
+      if (!memory) setError("Open a memory under Memory Management (IMAGO) before asking a question.");
       return;
     }
     const version = selection.current;

@@ -118,27 +118,27 @@ export function NavRail({ method, onMethodChange, page, onPage, locked,
       <div className="flex gap-1 p-2 lg:flex-col">
         {PAGES.map((item, index) => {
           const active = item.id === page;
-          // Memory management and TODO belong to MIRA-MEM; the baselines show their retrieval in Chat only.
-          const offered = item.id === "chat" || method === "MIRA-MEM";
+          // Memory management and TODO belong to IMAGO; the baselines show their retrieval in Chat only.
+          const offered = item.id === "chat" || method === "IMAGO";
           return <Fragment key={item.id}>
             <button type="button" aria-current={active ? "page" : undefined} disabled={(locked && !active) || !offered} onClick={() => onPage(item.id)}
-              title={!offered ? `${item.label} is available for MIRA-MEM` : locked && !active ? "Save or discard your memory edits first" : item.label}
+              title={!offered ? `${item.label} is available for IMAGO` : locked && !active ? "Save or discard your memory edits first" : item.label}
               className={`flex min-w-0 flex-1 items-center justify-center gap-1.5 rounded-md px-2 py-2 text-left text-[13px] sm:gap-2.5 sm:px-3 lg:justify-start transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal/70 disabled:cursor-not-allowed disabled:opacity-40 lg:flex-none ${
                 active ? "bg-[#E4E4E7] text-[#3F3F46]" : "text-[#4D5157] hover:bg-ink-800 hover:text-[#1F2023]"}`}>
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="h-4 w-4 shrink-0" aria-hidden>{item.icon}</svg>
               <span className="truncate">{item.label}</span>
             </button>
-            {index === 0 && method === "MIRA-MEM" && sessionMenu}
+            {index === 0 && method === "IMAGO" && sessionMenu}
           </Fragment>;
         })}
       </div>
-      {method === "MIRA-MEM" && <ChatSessions sessions={sessions} activeSessionId={activeSessionId}
+      {method === "IMAGO" && <ChatSessions sessions={sessions} activeSessionId={activeSessionId}
         onSelect={onSelectSession} onNew={onNewSession} loading={sessionsLoading} disabled={sessionsDisabled} compact />}
     </nav>
   );
 }
 
-/** MIRA-MEM beside the conversation: the retrieval pipeline above the evidence of the latest question. */
+/** IMAGO beside the conversation: the retrieval pipeline above the evidence of the latest question. */
 export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHoverEvidence, inspection, onLatestEvidence, answering = false, evidenceKind, onEvidenceKind }: {
   evidenceKind: EvidenceKind; onEvidenceKind: (kind: EvidenceKind) => void;
   inspection?: boolean; onLatestEvidence?: () => void;
@@ -165,7 +165,7 @@ export function ChatPanel({ pipeline, evidence, memoryId, hoveredEvidence, onHov
 
 type MemoryTab = "import" | "architecture";
 
-/** Memory management: importing, and for MIRA-MEM its memory architecture, one tab at a time. */
+/** Memory management: importing, and for IMAGO its memory architecture, one tab at a time. */
 export function MemoryPage({ importer, architecture }: { importer: React.ReactNode; architecture: React.ReactNode | null }) {
   const [tab, setTab] = useState<MemoryTab>("import");
   const shown = architecture ? tab : "import";

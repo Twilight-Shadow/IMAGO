@@ -55,7 +55,7 @@ function answerMessage(job: MemoryJob, evidence?: RetrievalEvidence): ChatMessag
 }
 
 export default function Home() {
-  const [method, setMethod] = useState("MIRA-MEM");
+  const [method, setMethod] = useState("IMAGO");
   const [page, setPage] = useState<Page>("memory");
   const [insightsEpoch, setInsightsEpoch] = useState(0);
   const [draftRequest, setDraftRequest] = useState<{ id: number; text: string } | null>(null);
@@ -108,7 +108,7 @@ export default function Home() {
   const changeMethod = useCallback((next: string) => {
     if (dirty) return;
     setMethod(next);
-    if (next !== "MIRA-MEM") setPage("chat");
+    if (next !== "IMAGO") setPage("chat");
     setHoveredEvidence(null);
   }, [dirty]);
 
@@ -316,7 +316,7 @@ export default function Home() {
       setMessages([]); setDraftRequest(null); adoptedTodo.current = null;
       releaseChatImages();
       setAskJob(null); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null);
-      setMethod("MIRA-MEM"); setPage("chat");
+      setMethod("IMAGO"); setPage("chat");
     } catch (e) {
       setMemoryError(e instanceof Error ? e.message : "Could not start a new chat.");
     } finally { setSessionsLoading(false); }
@@ -325,7 +325,7 @@ export default function Home() {
   const selectChatSession = useCallback((sessionId: string) => {
     const memory = snapshot?.memory;
     if (!memory || sending || working || dirty || sessionsLoading) return;
-    setMethod("MIRA-MEM"); setPage("chat");
+    setMethod("IMAGO"); setPage("chat");
     if (sessionId === activeSessionId) return;
     void openChatSession(memory.id, sessionId, null);
   }, [activeSessionId, openChatSession, sending, working, dirty, sessionsLoading, snapshot?.memory]);
@@ -347,7 +347,7 @@ export default function Home() {
       setDraftRequest({ id: Date.now(), text: todo.prompt || todo.title });
       releaseChatImages();
       setAskJob(null); setEvidence(null); setInspectedMessage(null); setHoveredEvidence(null);
-      setMethod("MIRA-MEM"); setPage("chat");
+      setMethod("IMAGO"); setPage("chat");
     } catch (e) {
       setMemoryError(e instanceof Error ? e.message : "Could not start a chat for this suggestion.");
     } finally {
@@ -356,7 +356,7 @@ export default function Home() {
     }
   }, [dirty, sending, working, sessionsLoading, snapshot?.memory, upsertSession, releaseChatImages]);
 
-  const mira = method === "MIRA-MEM";
+  const mira = method === "IMAGO";
   const baseline = baselines[method] ?? null;
   const available = mira || !!baseline;
   const chatPanel = mira
@@ -381,7 +381,7 @@ export default function Home() {
             <div className="absolute inset-y-0 left-0 flex w-[94%] max-w-[520px] min-h-0 flex-col border-r border-ink-line bg-white shadow-2xl"><div className="flex shrink-0 justify-end border-b border-ink-line px-3 py-2"><button type="button" onClick={() => setSidebarOpen(false)} className="rounded-md border border-ink-line px-3 py-1.5 text-[12px] text-[#52525B] hover:bg-[#F4F4F5]">Close panels</button></div><div className="min-h-0 flex-1">{chatPanel}</div></div>
           </div>
         )}
-        <div className={`${mira ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="MIRA-MEM conversation">
+        <div className={`${mira ? "flex" : "hidden"} h-full min-w-0 flex-1`} aria-label="IMAGO conversation">
           <ChatArea
             key={`${snapshot?.memory.id ?? 'sample'}:${activeSessionId ?? 'loading'}`}
             messages={messages}
@@ -435,7 +435,7 @@ export default function Home() {
         </section>}
       </div>
 
-      {/* Memory management (MIRA-MEM): one import serves every method */}
+      {/* Memory management (IMAGO): one import serves every method */}
       <div className={`${page === "memory" && mira ? "flex" : "hidden"} min-h-0 min-w-0 flex-1`}>
         <MemoryPage
           importer={<ImportPage miraMemory={snapshot?.memory ?? null} opening={openingId} onSelectMira={selectMemory} baselines={baselines} />}

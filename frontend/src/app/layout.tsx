@@ -15,8 +15,8 @@ const geistMono = localFont({
 });
 
 export const metadata: Metadata = {
-  title: "MIRA-MEM Console",
-  description: "Conversational interface for MIRA-MEM: chat, retrieval pipeline and evidence inspection.",
+  title: "IMAGO Console",
+  description: "Conversational interface for IMAGO: chat, retrieval pipeline and evidence inspection.",
 };
 
 export default function RootLayout({

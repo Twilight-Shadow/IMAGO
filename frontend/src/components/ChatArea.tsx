@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { ChatMessage, type ChatImage } from "@/lib/mock";
-import { MessageBubble } from "./MessageBubble";
+import { AgentAvatar, MessageBubble } from "./MessageBubble";
 
 export function ChatArea({
   messages,
@@ -13,7 +13,7 @@ export function ChatArea({
   onClear,
   onToggleSidebar,
   memoryName, statusText, error, updating,
-  agentName = "Mira", allowImages = true, inlineImageIds = false, headerNote, context, suggestion, draftRequest,
+  agentName = "Assistant", allowImages = true, inlineImageIds = false, headerNote, context, suggestion, draftRequest,
   clearLabel = "Clear", modelPicker,
 }: {
   /** Chat-model menu shown left of the message box */
@@ -24,7 +24,7 @@ export function ChatArea({
   updating?: boolean;
   agentName?: string;
   allowImages?: boolean;
-  /** MIRA replies turn remembered image IDs into inline Image #N links */
+  /** IMAGO replies turn remembered image IDs into inline Image #N links */
   inlineImageIds?: boolean;
   headerNote?: string;
   messages: ChatMessage[];
@@ -36,7 +36,7 @@ export function ChatArea({
   onInspectEvidence?: (message: ChatMessage, id: string) => void;
   onSend: (text: string, images: ChatImage[]) => void;
   onClear: () => void;
-  /** Label for the clear button (MIRA uses New chat) */
+  /** Label for the clear button (IMAGO uses New chat) */
   clearLabel?: string;
   onToggleSidebar: () => void;
   memoryName?: string;
@@ -154,10 +154,8 @@ export function ChatArea({
         >
           Panels
         </button>
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#F4F4F5] text-[13px] font-semibold text-[#3F3F46]">
-            {agentName.slice(0, 1)}
-          </span>
+        <div className="flex min-w-0 items-center gap-3">
+          <AgentAvatar />
           <div className="min-w-0 break-words leading-tight">
             <div className="text-[14px] font-medium text-[#3F3F46]">{agentName}</div>
           </div>
@@ -201,10 +199,8 @@ export function ChatArea({
                 inlineImageIds={inlineImageIds}
               />
             ) : busy && messages[messages.length - 1]?.role === "user" && (
-              <div className="flex items-start gap-2.5">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#F0F0F0] text-[13px] font-semibold text-[#0D0D0D]">
-                  {agentName.slice(0, 1)}
-                </span>
+              <div className="flex items-start gap-3">
+                <AgentAvatar />
                 <div className="rounded-2xl rounded-bl-md border border-paper-line bg-paper-card px-4 py-2.5 font-mono text-[12px] text-[#71717A]">
                   {replyStatus || "retrieving memories…"}
                 </div>

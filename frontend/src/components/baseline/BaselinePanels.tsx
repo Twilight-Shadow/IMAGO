@@ -30,7 +30,7 @@ function FlowPanel({ flow }: { flow: BaselineFlow }) {
   </div>;
 }
 
-/** A baseline beside the conversation, laid out like MIRA-MEM's: the pipeline above the evidence. */
+/** A baseline beside the conversation, laid out like IMAGO's: the pipeline above the evidence. */
 export function BaselineChatPanel({ name, baseline }: { name: string; baseline: BaselineState }) {
   return <div className="flex h-full min-h-0 min-w-0 flex-col overflow-y-auto bg-white">
     <PipelineSection steps={baseline.flow.steps} idle={!baseline.job}><FlowPanel flow={baseline.flow} /></PipelineSection>
@@ -57,7 +57,7 @@ function BaselineEvidence({ name, baseline }: { name: string; baseline: Baseline
   }, [run, structure, index]);
   const image = (path?: string | null) => (path && memoryId ? baselineAsset(baseline.method, memoryId, path) : null);
   let body: React.ReactNode;
-  if (!baseline.memory) body = <Empty>Open a memory under Memory Management (MIRA-MEM).</Empty>;
+  if (!baseline.memory) body = <Empty>Open a memory under Memory Management (IMAGO).</Empty>;
   else if (!run) body = <Empty>Ask a question to see what {name} retrieves.</Empty>;
   else if (kind === "graph") body = !graph?.nodes.length ? <Empty>No knowledge-graph entity matched this question.</Empty>
     : <article id="ev-KG" onMouseEnter={() => baseline.setHovered("KG")} onMouseLeave={() => baseline.setHovered(null)}

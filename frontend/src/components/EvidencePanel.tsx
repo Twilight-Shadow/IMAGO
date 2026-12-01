@@ -8,6 +8,7 @@ import { evidenceDisplayText, evidenceImageCaption } from '@/lib/evidence-displa
 import { CommunityGraph } from './CommunityGraph';
 import { ImageLightbox, type PreviewImage } from './ImageLightbox';
 import { QueryTransformation } from './QueryTransformation';
+import { AgentAvatar, UserAvatar } from './MessageBubble';
 
 type NoteEvents = { highlighted: boolean; onHover: (id: string | null) => void; onImage: (image: PreviewImage) => void };
 
@@ -23,12 +24,12 @@ function TurnBody({ turn, memoryId, shown, onImage }: { turn: EvidenceTurn; memo
       const user = message.role === 'user';
       const text = evidenceDisplayText(message.text, imageIds);
       if (!text) return null;
-      return <div key={message.role} className="flex items-start gap-2">
-        <span className={`mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-[8px] font-semibold ${user ? 'bg-[#E4E4E7] text-[#606A68]' : 'bg-[#E4E4E7] text-[#52525B]'}`} title={message.speaker}>{message.speaker.slice(0, 1).toUpperCase()}</span>
+      return <div key={message.role} className="flex items-start gap-2.5">
+        {user ? <UserAvatar size="sm" title={message.speaker} /> : <AgentAvatar size="sm" title={message.speaker} />}
         <p className={`min-w-0 whitespace-pre-line break-words ${user ? 'text-[#344352]' : 'text-[#747D80]'}`}>{text}</p>
       </div>;
     })}</div>
-    {!!figures.length && <div className="ml-6 mt-3 space-y-2">{figures.map(({ image, caption, src }) => {
+    {!!figures.length && <div className="ml-[34px] mt-3 space-y-2">{figures.map(({ image, caption, src }) => {
       return <figure key={image.id} data-evidence-image={image.id} className="space-y-1.5">
         {src && <button type="button" aria-label="Open conversation image" onClick={() => onImage({ src, caption: caption || "Conversation image" })} className="block w-full overflow-hidden rounded-lg border border-[#E4E4E7] bg-[#F4F4F5] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#A1A1AA]">
           {/* eslint-disable-next-line @next/next/no-img-element */}

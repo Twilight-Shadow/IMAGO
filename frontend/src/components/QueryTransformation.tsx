@@ -30,7 +30,7 @@ export function QueryTransformation({ transformation }: { transformation?: Query
         </h3>
         <ol className="space-y-2">
           {episodes.map((episode, index) => <li key={episode.id} className={cardClass}>
-            <span aria-label={`Episode ${index + 1}`} className={`${badgeClass} font-mono text-[10px] font-medium tabular-nums`}>{String(index + 1).padStart(2, "0")}</span>
+            <span aria-label={`Episode ${index + 1}`} className={`${badgeClass} font-mono text-[10px] font-medium tabular-nums`}>{index + 1}</span>
             <div className="min-w-0 flex-1">
               <p className="whitespace-pre-line [overflow-wrap:anywhere] text-[12px] leading-[1.65] text-[#404040]">{episode.text}</p>
               {!!episode.entities.length && <p className="mt-1.5 border-t border-[#E5E5E5] pt-1.5 text-[10px] leading-4 text-[#737373] [overflow-wrap:anywhere]">{episode.entities.join(" · ")}</p>}
